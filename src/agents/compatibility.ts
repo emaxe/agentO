@@ -21,6 +21,10 @@ export function describeIncompatibility(
   profile: Profile,
   providers: Provider[],
 ): string | undefined {
+  if (adapter.nativeOnly) {
+    return `${adapter.displayName} uses native Google sign-in and cannot run AgentO API profiles. Use the dedicated Antigravity CLI route instead.`;
+  }
+
   const types = new Set<string>();
   for (const model of profile.models) {
     const provider = providers.find((p) => p.id === model.providerId);

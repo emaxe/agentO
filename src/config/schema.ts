@@ -110,14 +110,39 @@ export const ProfileModelSchema = z.object({
   providerId: z.guid(),
   model: z.string().min(1),
   tier: ModelTierSchema.optional(),
+  label: z.string().min(1).optional(),
 });
 export type ProfileModel = z.infer<typeof ProfileModelSchema>;
+
+// Explicit model assignments for newer, extensible profiles. References are
+// model IDs (the `model` field) within the profile's single provider.
+export const ClaudeModelAssignmentsSchema = z.object({
+  haiku: z.string().min(1).optional(),
+  sonnet: z.string().min(1).optional(),
+  opus: z.string().min(1).optional(),
+  fable: z.string().min(1).optional(),
+});
+export type ClaudeModelAssignments = z.infer<typeof ClaudeModelAssignmentsSchema>;
+
+export const CodexModelAssignmentsSchema = z.object({
+  defaultModel: z.string().min(1).optional(),
+});
+export type CodexModelAssignments = z.infer<typeof CodexModelAssignmentsSchema>;
+
+export const ProfileModelSettingsSchema = z.object({
+  version: z.literal(1),
+  defaultModel: z.string().min(1),
+  claude: ClaudeModelAssignmentsSchema.optional(),
+  codex: CodexModelAssignmentsSchema.optional(),
+});
+export type ProfileModelSettings = z.infer<typeof ProfileModelSettingsSchema>;
 
 // Профиль (REQ-2)
 export const ProfileSchema = z.object({
   id: z.guid(),
   name: z.string().min(1),
   models: z.array(ProfileModelSchema).min(1),
+  modelSettings: ProfileModelSettingsSchema.optional(),
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
@@ -134,6 +159,7 @@ export const AgentIdSchema = z.enum([
   'kimi',
   'hermes',
   'hermes-desktop',
+  'agy',
 ]);
 export type AgentId = z.infer<typeof AgentIdSchema>;
 

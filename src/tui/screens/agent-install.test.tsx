@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getAgent: vi.fn(),
   checkEnvironment: vi.fn(),
   install: vi.fn(),
+  checkInstalled: vi.fn(),
 }));
 vi.mock('../../agents/registry.js', () => ({ getAgent: mocks.getAgent }));
 
@@ -15,11 +16,13 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.checkEnvironment.mockResolvedValue({ ok: true, missing: [] });
   mocks.install.mockResolvedValue({ success: true });
+  mocks.checkInstalled.mockResolvedValue({ installed: true, version: '2.0.0' });
   mocks.getAgent.mockReturnValue({
     label: 'Test Agent',
     installer: {
       checkEnvironment: mocks.checkEnvironment,
       install: mocks.install,
+      checkInstalled: mocks.checkInstalled,
       manualInstructions: {
         commands: ['npm install -g test-agent'],
         docsUrl: 'https://example.test/install',
@@ -56,7 +59,15 @@ describe('agent installation wizard', () => {
     expect(mocks.install).toHaveBeenCalledOnce();
     expect(view.onDone).not.toHaveBeenCalled();
     view.stdin.write('\r');
-    await vi.waitFor(() => expect(view.onDone).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(view.onDone).toHaveBeenCalledWith({ installed: true, version: '2.0.0' }));
+  });
+
+  it('does not report success for an install that leaves the CLI absent', async () => {
+    mocks.checkInstalled.mockResolvedValue({ installed: false, reason: 'not-found' });
+    const view = await setup();
+    view.stdin.write('\r');
+    await waitForFrame(view, 'CLI is not on PATH');
+    expect(view.onDone).not.toHaveBeenCalled();
   });
 
   it('shows manual instructions without running an installer', async () => {
@@ -149,5 +160,33 @@ describe('agent installation wizard', () => {
     await waitForFrame(view, 'Installer not found');
     expect(mocks.install).not.toHaveBeenCalled();
     expect(view.onDone).not.toHaveBeenCalled();
+  });
+
+  it('shows Windows manual commands on Windows', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      mocks.getAgent.mockReturnValue({
+        label: 'Test Agent',
+        installer: {
+          checkEnvironment: mocks.checkEnvironment,
+          install: mocks.install,
+      checkInstalled: mocks.checkInstalled,
+          manualInstructions: {
+            commands: ['curl -fsSL https://example.test/install.sh | bash'],
+            windows: { commands: ['irm https://example.test/install.ps1 | iex'] },
+            docsUrl: 'https://example.test/install',
+          },
+        },
+      });
+      const view = await setup();
+      view.stdin.write('\u001B[B');
+      await waitForFrame(view, '▶ Manual install');
+      view.stdin.write('\r');
+      await waitForFrame(view, 'irm https://example.test/install.ps1 | iex');
+      expect(view.lastFrame()).not.toContain('install.sh | bash');
+    } finally {
+      Object.defineProperty(process, 'platform', descriptor);
+    }
   });
 });

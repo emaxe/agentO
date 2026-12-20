@@ -37,12 +37,17 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   ├── kilo.ts            # Адаптер Kilo Code
 │   │   ├── kimi.ts            # Адаптер Kimi Code
 │   │   ├── hermes.ts          # Адаптер Hermes Agent / Hermes Desktop
+│   │   ├── agy.ts             # Registry-only native descriptor для Google Antigravity CLI
 │   │   ├── resolve-base-model.ts # Выбор base-модели профиля
 │   │   └── merge-config.ts    # Хелпер conservative merge для адаптеров
+│   ├── antigravity/           # Нативный Google Antigravity CLI (agy)
+│   │   ├── launcher.ts        # Валидация --model, env/PATH, native ExecRequest и CLI-сессия
+│   │   └── catalog.ts         # Read-only `agy models` с таймаутом и conservative парсингом
 │   ├── agents/
 │   │   └── registry.ts        # Единый registry агентов: adapter, command, args, installer, label
 │   ├── cli/commands/          # CLI команды (Commander)
 │   │   ├── launch.ts          # agento launch
+│   │   ├── agy.ts             # agento agy [--model ID] [--list-models]
 │   │   ├── provider.ts        # agento provider
 │   │   ├── profile.ts         # agento profile
 │   │   ├── restore.ts         # agento restore (--list, scope/agent inference)
@@ -50,7 +55,8 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   ├── config.ts          # agento config path
 │   │   └── doctor.ts          # agento doctor (read-only diagnostics)
 │   ├── config/                # Конфигурация AgentO
-│   │   ├── schema.ts          # Zod-схемы и типы
+│   │   ├── schema.ts          # Zod-схемы и типы (Profile modelSettings/version 1, labels)
+│   │   ├── profile-models.ts  # Разрешение default/Claude ролей/Codex модели, нормализация legacy
 │   │   ├── store.ts           # Чтение/запись ~/.agento/config.json
 │   │   ├── ui-state.ts        # ~/.agento/ui-state.json: last launch (profile/agent/mode/scope)
 │   │   ├── mask.ts            # Маскирование API-ключей для TUI/CLI
@@ -69,7 +75,8 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   ├── pi.ts              # Установщик PI
 │   │   ├── kilo.ts            # Установщик Kilo Code
 │   │   ├── kimi.ts            # Установщик Kimi Code
-│   │   └── hermes.ts          # Установщик Hermes Agent / Hermes Desktop
+│   │   ├── hermes.ts          # Установщик Hermes Agent / Hermes Desktop
+│   │   └── agy.ts             # Manual-only инструкция/детект установленного Antigravity CLI
 │   ├── launcher/              # Запуск агентов
 │   │   ├── child.ts           # Child mode (backup → patch → spawn → restore)
 │   │   ├── independent.ts     # Independent mode (backup → patch → exec)
@@ -105,7 +112,7 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   │   └── useLaunchWizard.ts # Машина состояний мастера запуска (profile/agent/preview/install/edit-profile/recovery)
 │   │   ├── wizards/
 │   │   │   └── ProfileWizard.tsx  # Мастер добавления профиля
-│   │   └── screens/           # Экраны TUI (MainMenu, LaunchAgent, LaunchPreview, Providers, Profiles, Agents, Settings, формы)
+│   │   └── screens/           # Экраны TUI (MainMenu, LaunchAgent, LaunchPreview, Providers, Profiles, Agents, Settings, Antigravity, формы)
 ```
 
 ## Кроссплатформенность (macOS / Linux / Windows)
@@ -190,10 +197,25 @@ AgentO — CLI-инструмент для управления конфигур
   models: Array<{
     providerId: string (uuid);
     model: string;
-    tier?: 'small' | 'base' | 'smart';  // Для multi-tier профилей
+    tier?: 'small' | 'base' | 'smart';  // legacy профили без modelSettings
+    label?: string;                    // опциональная подпись модели
   }>;
+  modelSettings?: {
+    version: 1;
+    defaultModel: string;              // model ID внутри models (один провайдер)
+    claude?: { haiku?: string; sonnet?: string; opus?: string; fable?: string };
+    codex?: { defaultModel?: string };
+  };
 }
 ```
+
+`modelSettings` опционален: legacy-профили без него сохраняют прежний вид и прежние
+fallback'и `small/base/smart` (включая `tier: 'base'` или первую модель). Для явного
+профиля нет требования tier, но все ссылки `defaultModel`/ролей/Codex должны указывать
+на существующие уникальные записи `models` (центральная `validateProfile`). Открытие
+legacy-профиля в новом редакторе материализует `haiku/small`, `sonnet/base`, `opus/smart`
+(незаданные fallback'и тоже), `fable` остаётся незаданной и никогда не подменяется Sonnet.
+Generic-адаптеры используют `defaultModel`; Codex — `codex.defaultModel ?? defaultModel`.
 
 ## Адаптеры агентов
 
@@ -203,10 +225,13 @@ AgentO — CLI-инструмент для управления конфигур
 - `displayName` — человекочитаемое имя
 - `dev?` — legacy-флаг разработки: если выставлен, скрывает агента из UI/CLI. Сейчас ни один адаптер его не выставляет; `--dev` принимается для обратной совместимости и ничего не меняет
 - `envOnly?` — конфиг передаётся только через env-переменные (`writeConfig` — no-op, файлы не создаются и не бэкапятся). Выставлен у `copilot` и `goose`; preview показывает «environment variables only» и не выдумывает файлы
+- `nativeOnly?` — нативный CLI с собственной авторизацией (сейчас `agy`, Google Antigravity). AgentO не читает/не пишет его auth/settings, профильные API-профили несовместимы (`supportedProviderTypes: []`, `buildConfig`/transaction отклоняют), запуск идёт только через `agento agy` / TUI-маршрут `Antigravity`
 - `configPaths(cwd?)` → `{ global, project }` — пути к конфигам агента
 - `readConfig(scope, cwd?)` — читает текущий конфиг агента
 - `snapshotConfigFiles?(scope, cwd?)` — опционально: описывает все физические файлы для backup manifest, если один logical scope затрагивает несколько файлов
 - `buildConfig(profile, providers)` — генерирует конфиг агента из профиля
+- `resolveModel?(profile, providers)` — опционально: эффективная модель агента (Codex учитывает `codex.defaultModel`)
+- `buildArgs?(profile)` — опционально: дополнительные несекретные флаги процесса (Claude Code `--settings` с `modelPicker` для нескольких моделей)
 - `writeConfig(config, scope, cwd?, mergeEnabled?)` — записывает конфиг. При mergeEnabled=true сохраняет неизвестные ключи из существующего конфига (shallow merge, nested — replace целиком, env — flat merge через mergeAgentConfig)
 - `restoreConfigFile?(file, scope, cwd?)` — опционально: восстанавливает/удаляет конкретный файл из backup manifest для multi-file restore
 - `buildEnv?(profile, providers)` — опционально: env-переменные для запуска
@@ -215,10 +240,10 @@ AgentO — CLI-инструмент для управления конфигур
 
 | Агент | ID | Команда | Поддерживаемые типы | Формат конфига | Capability-флаги | Особенности |
 |-------|-----|---------|---|---|---|---|
-| Claude Code | `claude-code` | `claude` | `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible` | JSON (`~/.claude/settings.json`) | Игнорирует | Поддерживает tiers (small/base/smart), только один провайдер на профиль. Для `openrouter` — Anthropic Skin: `ANTHROPIC_AUTH_TOKEN` + пустой `ANTHROPIC_API_KEY`, без `apiKeyHelper`. Для `fireworks`/`openrouter` поднимается `anthropic-scrubber`, для `openai-compatible` — `openai-proxy`, для `responses-compatible` — `responses-proxy`. |
+| Claude Code | `claude-code` | `claude` | `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible` | JSON (`~/.claude/settings.json`) | Игнорирует | Legacy tiers (small/base/smart) или явные роли `modelSettings.claude` (`haiku/sonnet/opus/fable`) через `ANTHROPIC_DEFAULT_*_MODEL`; незаданная Fable не подменяется. Только один провайдер на профиль. Явный профиль с >1 моделью получает `--settings` с документированным `modelPicker.options` (Claude Code ≥2.1.242; флаг только на процесс). Для `openrouter` — Anthropic Skin: `ANTHROPIC_AUTH_TOKEN` + пустой `ANTHROPIC_API_KEY`, без `apiKeyHelper`. Для `fireworks`/`openrouter` поднимается `anthropic-scrubber`, для `openai-compatible` — `openai-proxy`, для `responses-compatible` — `responses-proxy`. |
 | OpenCode | `opencode` | `opencode` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | JSON (`~/.config/opencode/config.json` или `./opencode.json`) | Пробрасывает в `models[<name>].modalities` | Префикс модели: `providerKey/model`. Для `openrouter` ключ провайдера всегда `openrouter`. |
 | Qwen CLI | `qwen` | `qwen` | `openai-compatible`, `fireworks`, `openrouter`, `custom-api` | JSON (`~/.qwen/settings.json`) | Пробрасывает в `generationConfig.modalities` | **modelProviders ключ всегда `"openai"`**. Группирует модели по baseUrl. Модели, требующие `max_completion_tokens` (o-series, gpt-5+/gpt-6+, а также неизвестные имена на `api.openai.com`; legacy `gpt-4.x` остаётся прямым), на время запуска идут через `src/proxy/openai-param-proxy.ts`: `baseUrl` в `modelProviders` указывает на loopback-proxy, `envKey` остаётся от реального URL, cleanup останавливает proxy. |
-| Codex CLI | `codex` | `codex` | `openai-compatible`, `responses-compatible`, `fireworks`, `openrouter`, `custom-api` | TOML (`$CODEX_HOME/config.toml` или `~/.codex/config.toml`) | Игнорирует | `wire_api: responses`. При `project` scope `model_providers`, `default_profile`, `profiles` пишет в global config, а `model` — в project config; backup/restore manifest содержит оба файла. Использует `buildEnv` для инжекта API ключа. |
+| Codex CLI | `codex` | `codex` | `openai-compatible`, `responses-compatible`, `fireworks`, `openrouter`, `custom-api` | TOML (`$CODEX_HOME/config.toml` или `~/.codex/config.toml`) | Игнорирует | `wire_api: responses`. Модель запуска — `modelSettings.codex.defaultModel ?? defaultModel` (legacy: base/first). В TUI на шаге агента `c` открывает keyboard-only picker одной из моделей профиля для этого запуска; Enter без выбора — default fast path. Выбор one-off, не сохраняется в `lastLaunch`/pins; повтор/пин использует default профиля и требует review при изменении fingerprint. При `project` scope `model_providers`, `default_profile`, `profiles` пишет в global config, а `model` — в project config; backup/restore manifest содержит оба файла. Использует `buildEnv` для инжекта API ключа. |
 | Copilot | `copilot` | `copilot` | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | — (env-only) | Игнорирует | Конфиг через env vars, `writeConfig` — no-op. |
 | Goose | `goose` | `goose` | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | — (env-only) | Игнорирует | `GOOSE_PROVIDER`/`GOOSE_MODEL`/`OPENAI_HOST`; `writeConfig` — no-op. На Windows конфиг — `%APPDATA%\Block\goose\config\config.yaml`. |
 | PI | `pi` | `pi` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `custom-api` | JSON (`~/.pi/agent/settings.json` + `models.json`) | Игнорирует | `defaultProvider`/`defaultModel`; кастомный `baseUrl` — в `models.json`. |
@@ -226,6 +251,7 @@ AgentO — CLI-инструмент для управления конфигур
 | Kimi Code | `kimi` | `kimi` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | TOML (`~/.kimi/config.toml`, legacy `~/.kimi/config.json` читается) | Игнорирует | `default_model`, `providers.<name>` (`type`, `base_url`, `api_key`), `models.<name>`; project и global указывают на один файл. |
 | Hermes Agent | `hermes` | `hermes` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | YAML (`$HERMES_HOME/config.yaml`, иначе `~/.hermes/config.yaml`; на Windows `%LOCALAPPDATA%\hermes\config.yaml`) | Игнорирует | `model` (`provider`, `default`, `base_url`, `api_key`) + `providers.<key>` (`name`, `api`, `api_key`, `default_model`, `models`, `transport`). Ключ провайдера — `agento-<slug>` (не перекрывает встроенные slug'и Hermes). `chat_completions` не пишется (дефолт Hermes), `anthropic_messages`/`codex_responses` — явно. Требует зависимости `yaml`; merge правит `model` и `providers` по ключам, остальное (`toolsets`, `gateway`, `hooks`, `_config_version`) сохраняется. `api_key` пишется инлайн: Desktop переиспользует уже запущенный Electron-инстанс, env при повторном запуске не подхватывается. |
 | Hermes Desktop | `hermes-desktop` | `hermes desktop` | те же 6 | тот же `config.yaml`, что у CLI | Игнорирует | Тот же адаптер; первый запуск собирает Electron-приложение (долго), повторные — быстрые. Оба scope указывают на один файл: project-конфига у Hermes нет. |
+| Google Antigravity CLI | `agy` | `agy` | — (native-only, `supportedProviderTypes: []`) | native (AgentO не читает/не меняет `~/.gemini` auth/settings) | Игнорирует | Нативный Google sign-in, без AgentO API-профиля/ключа. CLI `agento agy [--model ID] [--list-models]`; TUI пункт меню `7` Antigravity CLI: сразу Agent default + ручной ID + фоновый read-only `agy models` (таймаут, stdout подавлен до парсинга, без вывода сырых ошибок/email); после выхода возврат в AgentO. Передаётся только документированный `--model` (ведущий `-`/control chars отклоняются), env/auth сохраняется, settings/permissions не переопределяются. Установщик manual-only (официальный guide). |
 
 ### Локальные proxy
 
@@ -318,16 +344,21 @@ agento
 agento --dev
 
 # Запуск агента напрямую
-agento launch -p <profile> -a <agent> [-m child|independent] [-s global|project]
+agento launch -p <profile> -a <agent> [-m child|independent] [-s global|project] [--model <modelId>]
 
 # Примеры:
 agento launch -p default -a claude-code
 agento launch -p default -a qwen -m child -s project
 agento launch -p default -a codex
+# One-off выбор стартовой модели Codex из моделей профиля:
+agento launch -p default -a codex --model <modelId>
 # Без -p/-a — последний запуск; префиксы допустимы:
 agento launch -p wor -a clau
 # Показать, что будет записано, ничего не меняя:
 agento launch -p default -a claude-code --dry-run
+
+# Нативный Google Antigravity CLI (без AgentO API-профиля/ключа):
+agento agy [--model ID] [--list-models]
 ```
 
 ### Управление провайдерами
@@ -347,6 +378,8 @@ agento provider remove <name>
 agento profile list
 agento profile add -n "default" -m "providerNameOrId:modelName:base,providerNameOrId:model2:smart"
 # provider — имя провайдера (регистронезависимо) или UUID; обе формы валидны
+# Явный список моделей и ролей без разделения по ':' (любое число моделей, без tier):
+agento profile add -n "claude" --models-json '{"models":[{"provider":"Acme","model":"haiku"},{"provider":"Acme","model":"sonnet"},{"provider":"Acme","model":"opus"},{"provider":"Acme","model":"fable"}],"modelSettings":{"version":1,"defaultModel":"sonnet","claude":{"haiku":"haiku","sonnet":"sonnet","opus":"opus","fable":"fable"}}}'
 agento profile remove <name>
 ```
 
@@ -395,11 +428,11 @@ Independent mode использует тот же `src/launcher/transaction.ts` 
 
 Запускается по умолчанию при вызове `agento` без аргументов.
 
-- **MainMenu**: Первое действие `Launch last` (`r`) или `Set up AgentO`, далее New launch / Profiles / Providers / Agents & recovery / Settings (1–6). Показывает cwd, сводку прошлого запуска, активные backups (`b` открывает первый) и раздельные результаты агента/cleanup после child-запуска.
-- **LaunchAgent**: Двухшаговый выбор (профиль → агент → запуск). Внизу обоих шагов футер `Profile / mode (m) / scope (s)` — `m`/`s` переключают child/independent и project/global для этого запуска (дефолты берутся из Settings). `AgentSelect` показывает версию установленного агента (`v1.2.3`). Новые/изменённые сочетания открывают review автоматически; знакомые запускаются сразу, `v` всегда открывает review. При `Active backup already exists` для выбранного scope предлагается `Restore previous config and launch`; пересечения shared files направляют в recovery. `t` раскрывает ошибку; `r` повторяет; `a` открывает recovery. `i` раскрывает причины несовместимости, `e` открывает ProfileEdit и возвращает в мастер.
+- **MainMenu**: Первое действие `Launch last` (`r`) или `Set up AgentO`, далее New launch / Profiles / Providers / Agents & recovery / Settings / Antigravity CLI (agy) — native sign-in (1–7). Показывает cwd, сводку прошлого запуска, активные backups (`b` открывает первый) и раздельные результаты агента/cleanup после child-запуска. Пункт `7` открывает нативный лаунчер Antigravity (Agent default, ручной model ID, фоновый список `agy models`), не требуя AgentO-профиля; после выхода `agy` возвращается главное меню.
+- **LaunchAgent**: Двухшаговый выбор (профиль → агент → запуск). Внизу обоих шагов футер `Profile / mode (m) / scope (s)` — `m`/`s` переключают child/independent и project/global для этого запуска (дефолты берутся из Settings). `AgentSelect` показывает версию установленного агента (`v1.2.3`). Новые/изменённые сочетания открывают review автоматически; знакомые запускаются сразу, `v` всегда открывает review. Для Codex при профиле из >1 модели footer показывает стартовую модель, `c` открывает keyboard-only picker одной из моделей профиля (one-off для этого запуска; по умолчанию — `codex.defaultModel ?? defaultModel`); выбранная модель проходит через тот же effective profile для совместимости, preview, fingerprint и child/independent config, не сохраняется в lastLaunch/pins, а повтор/пин возвращается к default профиля и при изменении fingerprint требует review. При `Active backup already exists` для выбранного scope предлагается `Restore previous config and launch`; пересечения shared files направляют в recovery. `t` раскрывает ошибку; `r` повторяет; `a` открывает recovery. `i` раскрывает причины несовместимости, `e` открывает ProfileEdit и возвращает в мастер.
 - **SetupWizard**: Единый маршрут service/provider → connection/models → model → profile → agent → review → launch. Подтверждённые provider/profile сохраняются; ошибки загрузки моделей допускают ручной ввод. Черновик имени профиля сохраняется при возврате; сохранённый профиль используется повторно.
 - **Providers**: ↑↓ navigate | Enter/a: add | e: edit | d: delete | Esc: back. В режиме edit: `[+ add model]` row → Enter добавляет модель, `i`/`v`/`a` переключают image/video/audio для выделенной модели, `e` редактирует имя, `d` удаляет
-- **Profiles**: В списке ↑↓ navigate | Enter: детали | a: add | d: delete | Esc: back. В деталях профиля: ↑↓ navigate models | a: add model | d: delete model | e: edit | Esc: back. При выборе модели в add/edit wizard рядом с именем отображаются capability-маркеры. «Без tier» доступен только для одномодельного профиля; при добавлении второй модели мастер сначала просит назначить tier существующей
+- **Profiles**: В списке ↑↓ navigate | Enter: детали | a: add | d: delete | Esc: back. В деталях профиля: ↑↓ navigate models | a: add model | d: delete model | e: edit | Esc: back. Add/Edit используют общий `ProfileEditor`: имя, любое число моделей (7+), поиск по настроенному каталогу провайдера + ручной model ID (без сетевых запросов), add/replace/remove (`a/r/d`), опциональная подпись (`l`), Shift+↑↓ reorder, назначения `default`, Claude `haiku/sonnet/opus/fable` и `Codex start default`. Удаление модели, на которую ссылаются назначения, блокируется до переназначения/очистки роли; legacy-профиль при первом сохранении конвертируется в явные совместимые назначения. В compact-терминале назначения скрываются до фокуса `Assignments`; capability-маркеры показываются в выборе модели.
 - **Agents & recovery**: `i/u/d` открывают install/update/uninstall (в launch оставлена только установка отсутствующего агента). Просмотр статуса конфигов (global/project, backup наличие); выделенная строка показывает путь к конфигу, `r` — restore через `restoreBackupForAgent` (полный манифест, multi-file безопасен) с подтверждением `y/Enter` и показом файлов manifest/статуса PID; ошибка остаётся в диалоге
 - **Settings**: Настройки по умолчанию: `defaultLaunchMode`, `defaultConfigScope`, `mergeAgentConfigs`
 
@@ -414,7 +447,7 @@ Independent mode использует тот же `src/launcher/transaction.ts` 
 
 Важно: перед передачей управления child process TUI вызывает `process.stdin.pause()` чтобы сбросить состояние stdin.
 
-Агенты с `dev: true` скрывались бы из TUI и CLI, но сейчас таких нет: все 11 входят в registry. Флаг `agento --dev` и `launch --dev` принимаются для совместимости и ничего не меняют.
+Агенты с `dev: true` скрывались бы из TUI и CLI, но сейчас таких нет: все 12 входят в registry. Флаг `agento --dev` и `launch --dev` принимаются для совместимости и ничего не меняют.
 
 ## Тесты
 
@@ -448,12 +481,22 @@ npm run test:watch  # Watch mode
 | `src/cli/commands/restore.test.ts` | CLI restore через registry, валидация scope, удаление backup |
 | `src/cli/commands/restore.codex.test.ts` | Crash-like CLI restore для Codex project multi-file backup |
 | `src/launcher/shell-path-resolver.test.ts` | Резолвинг PATH |
-| `src/profiles/profile-manager.test.ts` | CRUD профилей, валидация изменений, перестановка моделей и граничные индексы |
+| `src/config/profile-models.test.ts` | Явные modelSettings (7 моделей, 4 Claude роли), legacy-конверсия, Codex/generic default, валидация ссылок, Claude modelPicker args |
+| `src/profiles/profile-manager.test.ts` | CRUD профилей, валидация изменений, legacy-формат без modelSettings, замена/перестановка моделей и граничные индексы |
+| `src/tui/wizards/ProfileWizard.test.tsx` | Общий create/edit редактор: 7 моделей, роли/default/Codex, блокировка удаления назначенной модели, labels, legacy-конверсия |
+| `src/launcher/codex-model-selection.test.ts` | Codex one-off модель: preview, fingerprint и записанный TOML совпадают, backup/cleanup сохранены |
+| `src/tui/codex-model-picker.test.tsx` | Keyboard-only `c` picker Codex, default fast path, one-off metadata без секретов, повтор использует default |
 | `src/providers/provider-manager.test.ts` | CRUD провайдеров, запрет удаления используемого провайдера |
 | `src/tui/tier-options.test.ts` | Допустимые tier-опции профиля |
 | `src/tui/screens/*.test.tsx` | Экраны TUI: меню, launch wizard, провайдеры, профили, агенты, настройки, подтверждения |
 | `src/tui/screens/agent-install.test.tsx` | Автоустановка, ручные инструкции, отсутствующие зависимости, ошибки, retry и ввод во время установки |
 | `src/tui/components/StatusLine.test.tsx` | Цвет статуса и поведение авто-скрытия |
+| `src/antigravity/catalog.test.ts` | `agy models`: read-only спавн, env/PATH, таймаут/abort/ошибки без утечки stderr/email, JSON и текстовый парсинг |
+| `src/antigravity/launcher.test.ts` | Валидация `--model` (leading `-`, control chars, пробелы), сохранение env/auth, отсутствие settings/secret argv |
+| `src/cli/commands/agy.test.ts` | `agento agy`: запуск без конфига/профиля, `--model`, `--list-models`, friendly sign-in ошибки, exit codes |
+| `src/tui/screens/Antigravity.test.tsx` | TUI-маршрут Antigravity: немедленный default/manual, каталог/ошибки/подсказка входа, клавиатура, запуск |
+| `src/tui/antigravity-route.test.tsx` | Main-menu `7` и no-config запуск Antigravity; возврат через `runTuiLoop` после нативной сессии |
+| `src/installers/agy.test.ts` | Manual-only установщик Antigravity CLI и детект версии |
 
 Тесты работают напрямую с `src/` (не требуют сборки).
 
@@ -527,11 +570,12 @@ npm run format     # Prettier
 - `global` — конфиг в домашней директории (`~/.agent/...`)
 - `project` — конфиг в текущей рабочей директории (`./.agent/...`)
 
-### Multi-tier профили
+### Профили: явные назначения и legacy tiers
 
-- Если в профиле несколько моделей, каждая должна иметь `tier` (`small`, `base`, `smart`)
-- Обязательно наличие хотя бы одной модели с `tier: 'base'`
-- Одна модель в профиле — tier игнорируется
+- Новый формат: произвольное число уникальных моделей одного провайдера без tier + `modelSettings` (`version: 1`, `defaultModel`, опциональные `claude.{haiku,sonnet,opus,fable}`, `codex.defaultModel`); ссылки валидируются централизованно по списку моделей.
+- Legacy-профили без `modelSettings` сохраняют прежний формат и валидацию tier (`small/base/smart`, уникальные, обязательный `base` при нескольких моделях); одна модель — tier игнорируется.
+- Legacy fallback'и (`small/smart` → `base`, отсутствующий tier → base) сохраняются в адаптерах и материализуются при редактировании; незаданная `fable` никогда не маппится на Sonnet (env не выставляется).
+- Generic-адаптеры используют `defaultModel`; Claude использует явные роли или legacy tier-маппинг; Codex — `codex.defaultModel ?? defaultModel` (или legacy base).
 
 ## Troubleshooting
 

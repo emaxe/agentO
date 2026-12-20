@@ -30,6 +30,7 @@ const WIN32_FALLBACK_PATHS: ReadonlyArray<readonly [envVar: string, ...segments:
   ['USERPROFILE', '.cargo', 'bin'],
   ['USERPROFILE', 'scoop', 'shims'],
   ['ProgramFiles', 'nodejs'],
+  ['LOCALAPPDATA', 'agy', 'bin'],
 ];
 
 const POSIX_SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
@@ -88,10 +89,17 @@ export class ShellPathResolver {
     if (this._promise !== null) {
       return this._promise;
     }
-    this._promise = this._doResolve();
-    this._resolvedPath = await this._promise;
-    this._promise = null;
-    return this._resolvedPath;
+    const pending = this._doResolve();
+    this._promise = pending;
+    try {
+      const resolved = await pending;
+      // An install/update may invalidate PATH while this login shell is still
+      // running. Only the current lookup may publish a cache result.
+      if (this._promise === pending) this._resolvedPath = resolved;
+      return resolved;
+    } finally {
+      if (this._promise === pending) this._promise = null;
+    }
   }
 
   getResolvedPath(): string | null {

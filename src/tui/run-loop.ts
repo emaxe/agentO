@@ -90,9 +90,13 @@ export async function runTuiLoop(
         : `exited (code ${exitCode})`;
     const recovery = cleanupError
       ? `Error: config restoration failed: ${cleanupError}. Open Agents & recovery to retry.`
-      : execReq.cleanup
-        ? 'Config restored.'
-        : 'Config left patched (independent mode).';
+      : execReq.native
+        ? missingCommand
+          ? 'No AgentO-managed config was changed.'
+          : 'Native session ended; no AgentO-managed config was changed.'
+        : execReq.cleanup
+          ? 'Config restored.'
+          : 'Config left patched (independent mode).';
     const result = { agent: `${label} ${outcome}.`, recovery };
     notice(`${result.agent} ${result.recovery}`);
 
@@ -102,7 +106,7 @@ export async function runTuiLoop(
     if (missingCommand) {
       execReq = await startTui({
         ...options,
-        initialScreen: 'launch',
+        initialScreen: execReq.native ? 'antigravity' : 'launch',
         launchError: {
           agentId: execReq.agentId ?? execReq.command,
           profileId: execReq.profileId,

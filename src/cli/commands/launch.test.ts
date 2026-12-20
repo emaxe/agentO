@@ -237,6 +237,30 @@ describe('launch command — mode/scope validation', () => {
     expect(exitSpy).toHaveBeenCalledWith(3);
   });
 
+  it('applies --model as a one-off effective profile for launch', async () => {
+    const config = structuredClone(baseConfig);
+    config.profiles[0]!.models.push({ providerId: PROVIDER_ID, model: 'qwen-small' });
+    mocks.readConfig.mockResolvedValue(config);
+
+    await runLaunch(['-p', 'default', '-a', 'qwen', '--model', 'qwen-small']);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(mocks.launchChild).toHaveBeenCalledOnce();
+    const launched = mocks.launchChild.mock.calls[0]?.[0] as {
+      profile: { modelSettings?: { defaultModel?: string } };
+    };
+    expect(launched.profile.modelSettings?.defaultModel).toBe('qwen-small');
+  });
+
+  it('rejects an unknown --model before launching', async () => {
+    await runLaunch(['-p', 'default', '-a', 'qwen', '--model', 'missing']);
+
+    expect(mocks.launchChild).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errorSpy.mock.calls.map((call) => call.map(String).join(' ')).join(' ')).toMatch(
+      /unknown model/i,
+    );
+  });
+
   it('exits 127 when the agent command is missing in independent mode', async () => {
     mocks.spawnSync.mockReturnValue({
       status: null,

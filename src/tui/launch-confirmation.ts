@@ -8,6 +8,7 @@ export function launchFingerprint(
   mergeEnabled: boolean,
 ): string {
   const ids = new Set(options.profile.models.map((model) => model.providerId));
+  const args = options.adapter.buildArgs?.(options.profile);
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -21,6 +22,7 @@ export function launchFingerprint(
         files: preview.files.map((file) => file.path),
         config: options.adapter.buildConfig(options.profile, options.providers),
         env: options.adapter.buildEnv?.(options.profile, options.providers),
+        ...(args?.length ? { args } : {}),
         mergeEnabled,
       }),
     )

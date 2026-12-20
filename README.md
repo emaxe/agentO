@@ -2,12 +2,12 @@
 
 [![npm version](https://img.shields.io/npm/v/%40emaxe%2Fagento)](https://www.npmjs.com/package/@emaxe/agento)
 [![CI](https://github.com/emaxe/agentO/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emaxe/agentO/actions/workflows/ci.yml)
-[![Changelog](https://img.shields.io/badge/changelog-0.14.1-blue)](CHANGELOG.md#0141---2026-11-01)
+[![Changelog](https://img.shields.io/badge/changelog-0.15.0-blue)](CHANGELOG.md#0150---2026-12-20)
 [![Node.js](https://img.shields.io/node/v/%40emaxe%2Fagento)](https://www.npmjs.com/package/@emaxe/agento)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](https://github.com/emaxe/agentO#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> Set up once, launch again with one key. Share model profiles and API providers across eleven AI coding agents.
+> Set up once, launch again with one key. Share model profiles and API providers across eleven API-configured AI coding agents, plus native Google Antigravity CLI (`agy`).
 
 AgentO is a CLI tool that centralizes configuration management for popular AI coding agents. Define your API providers once, create profiles with different model combinations, and switch between them with a single command.
 
@@ -17,17 +17,18 @@ AgentO is a CLI tool that centralizes configuration management for popular AI co
 
 | Agent | Command | Config Format | Supported Providers | Special Features |
 |-------|---------|---------------|---|------------------|
-| [Claude Code](https://github.com/anthropics/claude-code) | `claude` | JSON | `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible` | Multi-tier support (small/base/smart). Uses local proxy for non-Anthropic providers. |
+| [Claude Code](https://github.com/anthropics/claude-code) | `claude` | JSON | `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible` | Explicit or legacy tiered profiles with Claude role mappings (haiku/sonnet/opus/fable); multi-model picker via per-session settings. Uses local proxy for non-Anthropic providers. |
 | [OpenCode](https://github.com/opencode-ai/opencode) | `opencode` | JSON | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Full function calling support via Vercel AI SDK |
 | [Qwen CLI](https://github.com/QwenLM/qwen-code) | `qwen` | JSON | `openai-compatible`, `fireworks`, `openrouter`, `custom-api` | OpenAI-compatible API structure |
 | [Codex CLI](https://github.com/openai/codex) | `codex` | TOML | `openai-compatible`, `responses-compatible`, `fireworks`, `openrouter`, `custom-api` | `wire_api: responses`. Profile stored in separate `default.config.toml`. |
-| [Kimi Code](https://www.kimi.com/code) | `kimi` | TOML | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Writes `~/.kimi/config.toml` (`default_model`, `providers`, `models`); reads the legacy `~/.kimi/config.json` too. |
+| [Kimi Code](https://www.kimi.com/code) | `kimi` | TOML | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Writes `~/.kimi/config.toml` (`default_model`, `providers`, `models`); reads `~/.kimi/config.json` too. This adapter supports legacy `kimi-cli` (uv), not the newer CLI using `~/.kimi-code`. |
 | [Hermes Agent](https://github.com/NousResearch/hermes-agent) | `hermes` | YAML | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Writes `model` + `providers` in `~/.hermes/config.yaml` (`%LOCALAPPDATA%\hermes` on Windows, `HERMES_HOME` wins). Toolsets/gateway/hooks survive. No project config: both scopes use the same file. |
 | [Hermes Desktop](https://github.com/NousResearch/hermes-agent) | `hermes` | YAML | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Same config as Hermes Agent; launches `hermes desktop`. The first launch builds the Electron app, later ones are fast. |
 | [Kilo Code](https://github.com/Kilo-Org/kilo-code) | `kilo` | JSON | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Reads `defaultProvider`/`defaultModel` from `~/.kilocode/settings.json`. Custom `baseUrl` from `~/.kilocode/models.json`. |
 | [PI](https://pi.dev/docs/getting-started/installation) | `pi` | JSON | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `custom-api` | Reads `defaultProvider`/`defaultModel` from `~/.pi/agent/settings.json`. Custom `baseUrl` from `~/.pi/agent/models.json`. |
 | [Copilot](https://github.com/github/copilot-cli) | `copilot` | env vars only | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Config delivered entirely via env vars — no settings file patched. |
 | [Goose](https://goose-docs.ai) | `goose` | env vars only | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Config delivered entirely via env vars (`GOOSE_PROVIDER`, `GOOSE_MODEL`). |
+| [Google Antigravity CLI](https://antigravity.google/docs/cli/reference/) | `agy` | native (not managed by AgentO) | native Google sign-in only (no AgentO API profile) | Native launcher via `agento agy [--model ID] [--list-models]` or main-menu entry `7`. AgentO never reads or modifies `~/.gemini` auth/settings, never passes API keys/gateway credentials, and passes only documented `--model`; native settings control permissions. Manual installation; explicit updates use the native updater. |
 
 ## Installation
 
@@ -156,7 +157,7 @@ Defaults when adding a model: `image=true`, `video=false`, `audio=false`.
 
 For guided setup, run `agento` and choose **Set up AgentO**. Connect a provider, choose or enter a model, save a profile, select an agent, review the changes, and launch. After that, **r** repeats the last confirmed launch.
 
-The equivalent CLI workflow is below. See the [0.14.1 release notes](CHANGELOG.md#0141---2026-11-01) for the full list of changes.
+The equivalent CLI workflow is below. See the [0.15.0 release notes](CHANGELOG.md#0150---2026-12-20) for the full list of changes.
 
 ### 1. Add API Providers
 
@@ -197,9 +198,12 @@ agento provider add \
 # Single model profile
 agento profile add -n "default" -m "my-provider:claude-sonnet-4-20250514"
 
-# Multi-tier profile (requires tiers: small/base/smart)
+# Legacy multi-tier profile syntax (still supported)
 # `my-provider` is a provider name or UUID; all models must belong to the same provider
 agento profile add -n "multi" -m "my-provider:claude-3-5-haiku-20241022:small,my-provider:claude-sonnet-4-20250514:base,my-provider:claude-opus-4-20250514:smart"
+
+# Explicit model list and assignments (any number of untiered models, no ':' splitting)
+agento profile add -n "claude" --models-json '{"models":[{"provider":"my-provider","model":"claude-haiku-4-5"},{"provider":"my-provider","model":"claude-sonnet-4-6"},{"provider":"my-provider","model":"claude-opus-4-7"},{"provider":"my-provider","model":"claude-fable-5-2"},{"provider":"my-provider","model":"extra-model"}],"modelSettings":{"version":1,"defaultModel":"claude-sonnet-4-6","claude":{"haiku":"claude-haiku-4-5","sonnet":"claude-sonnet-4-6","opus":"claude-opus-4-7","fable":"claude-fable-5-2"}}}'
 ```
 
 ### 3. Launch an Agent
@@ -218,13 +222,37 @@ agento launch -p openai-profile -a opencode
 agento launch -p default -a qwen -m child -s project
 ```
 
+### 4. Native Antigravity CLI (`agy`)
+
+Google Antigravity CLI uses its own Google sign-in and settings, so no AgentO provider or
+profile is needed. Install it using the [official guide](https://antigravity.google/docs/getting-started/)
+(AgentO shows this guide but never auto-installs, signs in, or edits its files), then:
+
+```bash
+agento agy                              # Interactive agy in the current directory
+agento agy --model <model-id>           # Optional per-session model from `agy models`
+agento agy --list-models                # Read-only `agy models` catalog, then exit
+```
+
+`agento agy` preserves the current environment/auth, passes only the documented
+`--model <id>`, and leaves permissions and defaults to native agy settings. The TUI
+main-menu entry **Antigravity CLI (agy)** (`7`) offers **Agent default** immediately,
+a manual model ID entry, and a background read-only `agy models` list (with a timeout);
+if the catalog fails or you are not signed in, default/manual selection still works
+and a friendly `agy login` note is shown. After the native interactive session exits,
+AgentO returns to its main menu. Antigravity is never offered for ordinary API profiles.
+
 ## Interactive TUI
 
 Running `agento` without arguments launches an interactive Terminal User Interface built with [Ink](https://github.com/vadimdemedes/ink) and React.
 
 ### Main Menu
 
-The first action is **Launch last** (**r**) when a previous launch is available, or **Set up AgentO** for a first launch. Below it are **New launch**, **Profiles**, **Providers**, **Agents & recovery**, and **Settings**. The menu shows the current directory and the last profile, agent, primary model, mode and scope. **1–6** open sections directly; **↑↓ / Enter** select, **?** opens help, and **q / Esc** quits.
+The first action is **Launch last** (**r**) when a previous launch is available, or **Set up AgentO** for a first launch. Below it are **New launch**, **Profiles**, **Providers**, **Agents & recovery**, **Settings**, and **Antigravity CLI (agy) — native sign-in**. The menu shows the current directory and the last profile, agent, primary model, mode and scope. **1–7** open sections directly; **↑↓ / Enter** select, **?** opens help, and **q / Esc** quits. Entry **7** opens the native Antigravity launcher (Agent default, manual model ID, or catalog list when available) without requiring an AgentO profile or API key; after `agy` exits, AgentO returns to the main menu.
+
+The home screen also lists up to **3 pinned** agent+profile launch combinations and recent runs for the current workspace. Workspace identity is the canonical Git root (nested directories map to it; linked worktrees keep their own root) or the canonical working directory outside Git. **Tab** focuses quick launches, **↑↓** selects, **Enter** launches through the normal preview/transaction and confirmation gates, **v** always opens Launch Preview, and **p** pins or unpins the selected combination (**★** pinned, **·** recent). Removed profiles and incompatible providers are omitted and cannot launch. Launching still uses the exact current working directory, not the workspace root. Repins, reordering, or global cached data never bypass exact fingerprint review.
+
+**r** repeats the current workspace's last launch only through the exact fingerprint gate; a fallback to a legacy or other-workspace `lastLaunch` is marked **review** and always opens Launch Preview using the current cwd. It never restores or writes another repository's config.
 
 Active configuration backups have a separate notice. Press **b** to open recovery at an affected agent. After a child agent exits, the menu shows the agent result and configuration restoration result separately, including restoration failures.
 
@@ -242,11 +270,11 @@ Completed provider/profile saves remain available if you leave setup. A matching
 
 **New launch** selects a profile and an agent. Profiles show their primary model and provider; **/** searches names, models and providers, including Unicode and pasted text. **m** changes child/independent mode and **s** changes global/project scope.
 
-Installed agents appear first and keep their selection as status checks finish. **i** opens incompatibility reasons; **e** edits the selected profile and returns to the same launch. Installing an absent agent remains available here. Manage updates and uninstallations in **Agents & recovery**.
+Installed agents appear first and keep their selection as status checks finish. **i** opens incompatibility reasons; **e** edits the selected profile and returns to the same launch. Installing an absent agent remains available here. Manage updates and uninstallations in **Agents & recovery**. For Codex profiles with more than one model, **c** opens a keyboard-only picker for this launch's starting model; Enter without picking keeps the profile default fast path. The choice is one-off and is not saved to history or pins, so repeat/pins return to the profile default and require review if the checked launch changed.
 
-A new or changed launch opens **Launch Preview** automatically. **Enter** accepts it; **v** always opens it manually. A confirmed, unchanged launch runs directly, including **r** from the main menu. Changing the profile, model, credentials, endpoint, mode, scope, directory, merge setting, or affected config paths requires another review. The cache stores a versioned digest, never credentials or generated configuration. Missing or obsolete confirmation data requires review.
+A new or changed launch opens **Launch Preview** automatically. **Enter** accepts it; **v** always opens it manually. A confirmed, unchanged launch runs directly when its exact fingerprint matches the previous confirmed launch for the same workspace. Changing the profile, model, credentials, endpoint, mode, scope, directory, merge setting, or affected config paths requires another review. Launch Preview starts with a concise **What's changed / Where / After exit** summary above toggleable **Technical details** (**d**). When the public change list is truncated in the summary, the full list is available in the scrollable technical details. It compares only safe, non-secret public metadata with the previous confirmed launch for the same workspace; if the fingerprint changed without a public diff, it says configuration changed and review is required. Project scope touching global files, env-only delivery, existing backups, warnings, and automatic child/manual independent restore are called out prominently. Warnings and keyboard actions stay visible at narrow sizes. The cache stores a versioned digest and safe metadata, never credentials or generated configuration. Missing or obsolete confirmation data requires review.
 
-**Project scope can also change global files**, depending on the adapter. Review lists the actual files (including Codex's global files); env-only agents explicitly show that no files are written. **↑↓ / PgUp/PgDn** scroll long previews and help without hiding the main action.
+**Project scope can also change global files**, depending on the adapter. Review lists the actual files (including Codex's global files); env-only agents explicitly show that no files are written. **↑↓ / PgUp/PgDn** scroll long preview details and help without hiding warnings or the main action.
 
 If preparation fails, **r** retries, **a** opens recovery, and **t** reveals technical details. An existing backup for the selected scope offers **Restore previous config and launch**, with affected files and known session state shown first. Existing transaction locks and live-session protections still apply; shared-file conflicts identify the backup that must be restored.
 
@@ -276,10 +304,10 @@ In edit view, models render as `▶ [i--] model-name`. Press `i` / `v` / `a` whi
 
 Organize your model configurations:
 
-- **View** all profiles with their models and tiers
-- **Add** profiles with single or multi-tier model configurations. Tiers already used by the profile are hidden; a multi-model profile must include one `base` tier. Adding a second model to a single untiered model asks for its tier first
+- **View** all profiles with their models and default/role assignments
+- **Add/Edit** profiles with any number of models: search the configured provider catalog or enter a manual model ID, add/replace/remove models, set an optional label, reorder, choose a default, and map Claude `haiku/sonnet/opus/fable` plus the Codex start default. Removing a model referenced by an assignment is blocked until you reassign or clear that role; opening a legacy profile materializes compatible assignments on save
 - **Filter** the list with `/` typed by profile name, model or provider name
-- **In profile details:** add/remove/edit individual model assignments
+- **In profile details:** add/remove/edit individual model assignments; assigned models explain which roles must be cleared first
 
 ### Agents & Recovery Screen
 
@@ -287,9 +315,9 @@ Monitor the status of your agent configurations:
 
 - See if each agent has a **global** or **project** config
 - Check if **backups** exist (indicating AgentO has previously patched the config)
-- View config file paths for each agent
+- View config file paths for each agent; **Antigravity CLI** appears once as **native** because AgentO does not manage its config
 - Press **/** to filter by agent name, scope or config path; **f** toggles “modified only”
-- Press **i / u / d** to install / update / uninstall the selected agent.
+- Press **i / u / d** to install / update / uninstall the selected agent. AgentO uses the active installation to select its updater and verifies the CLI on PATH after the command. For a package or desktop app it cannot safely manage, it gives manual guidance rather than installing a competing copy. Antigravity has manual installation and native update; AgentO does not uninstall it.
 - Press **r** to restore a modified config. AgentO asks for confirmation (`y/Enter: restore`, `n/Esc: cancel`) with affected files and known session state shown before restore replaces/removes the files and clears the backup
 
 ### Settings Screen
@@ -327,6 +355,8 @@ Use **TUI** for exploration and interactive workflows. Use **CLI** for scripting
 | `responses-compatible` | ✅ | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ |
 | `custom-api` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
+**Native (no AgentO API profile):** `agy` (Google Antigravity CLI) uses existing Google sign-in only and is not compatible with any AgentO API provider/profile.
+
 **Key Constraints:**
 - `claude-code` works with all 6 provider types; non-`anthropic-compatible` providers use a local proxy for protocol translation
 - `qwen` and `codex` cannot use `anthropic-compatible`; `qwen` and `pi` cannot use `responses-compatible`
@@ -363,6 +393,7 @@ Options:
                          hermes, hermes-desktop
   -m, --mode <mode>      Launch mode: child or independent (default: last launch, then settings)
   -s, --scope <scope>    Config scope: global or project (default: last launch, then settings)
+  --model <model>        One-off starting model override from the profile model list
   -d, --dev              Deprecated: all agents are shown; kept for compatibility
   --dry-run              Print what would be patched without writing anything
 ```
@@ -382,6 +413,16 @@ never writes.
 
 - **Global**: `~/.<agent>/settings.*`
 - **Project**: `./.<agent>/settings.*` or `./<agent>.*`
+
+### `agento agy` — Native Antigravity CLI
+
+```bash
+agento agy [--model <id>] [--list-models]
+```
+
+- `--model <id>` passes only documented `agy --model <id>`; leading `-` and control characters are rejected, and labels with spaces are allowed.
+- `--list-models` runs read-only `agy models` with a timeout in the background, suppresses stdout until parsed, prints **Agent default** plus parsed models (JSON tolerated, common text rows supported), and shows a friendly sign-in note on failure without echoing account text.
+- No provider/profile or API key is required; AgentO preserves current env/auth, does not write agent settings/auth files, and does not pass settings/permission overrides.
 
 ### `agento provider` — Manage Providers
 
@@ -412,10 +453,13 @@ agento provider remove <name>                 # Remove a provider (refused while
 agento profile list [--json]                   # List all profiles
 agento profile add [options]                  # Add a new profile
   -n, --name <name>         Profile name (required)
-  -m, --models <models>     Comma-separated list of provider:modelName[:tier] (required)
+  -m, --models <models>     Comma-separated list of provider:modelName[:tier] (legacy syntax)
                             `provider` is a provider name (case-insensitive) or UUID.
                             Tier is optional for single-model profiles.
-                            For multi-model: tier must be small|base|smart, at least one base.
+                            For legacy multi-model: tier must be small|base|smart, at least one base.
+  --models-json <json>      Explicit JSON list of models (provider/providerId + model, optional label)
+                            plus optional modelSettings (defaultModel, Claude roles, Codex default).
+                            Any number of untiered models; model IDs are never split on ':'.
 agento profile remove <name>                  # Remove a profile
 ```
 
@@ -512,12 +556,7 @@ AgentO stores its configuration in `~/.agento/config.json`:
 
 ### UI state
 
-The last launched profile/agent/mode/scope is cached in `~/.agento/ui-state.json`.
-A versioned confirmation digest also remembers the reviewed launch configuration,
-including its directory. No credentials or generated configs are stored there.
-It is optional: deleting it loses preselection and requires review on the next launch.
-A malformed file or obsolete confirmation is ignored, never fatal. `agento config path` prints this path, the config path and
-the backups directory.
+The last launched profile/agent/mode/scope is cached in `~/.agento/ui-state.json` (also used by the CLI default). A versioned `workspaceHistory` stores bounded per-workspace recent launches and pins (up to 3 pins per workspace, 8 recent runs, 20 workspaces) plus a per-workspace confirmation digest and safe public metadata. A versioned confirmation digest also remembers the reviewed launch configuration, including its directory. No credentials or generated configs are stored there. Legacy files with only `lastLaunch` and a versioned `confirmedLaunch` digest remain readable; unknown-workspace fallbacks require review. It is optional: deleting it loses preselection and requires review on the next launch. A malformed file, malformed metadata, or obsolete confirmation is ignored, never fatal. `agento config path` prints this path, the config path and the backups directory.
 
 ## How It Works
 
@@ -525,7 +564,7 @@ the backups directory.
 
 Each supported agent has a dedicated adapter that translates AgentO's generic config format into the agent's specific configuration:
 
-- **Claude Code** (supports `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible`): Generates `~/.claude/settings.json` with tier-based model selection and ANTHROPIC_* env vars. Uses Anthropic SDK. The API key is **not** written into the file — `apiKeyHelper` reads it from `AGENTO_ANTHROPIC_API_KEY`, which AgentO injects into the agent's environment.
+- **Claude Code** (supports `anthropic-compatible`, `fireworks`, `openrouter`, `custom-api`, `openai-compatible`, `responses-compatible`): Generates `~/.claude/settings.json` with explicit role mappings (`ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`) or legacy small/base/smart tier selection, plus `ANTHROPIC_MODEL`. Unassigned Fable is left unset, never mapped to Sonnet. Explicit multi-model profiles also pass a per-session `--settings` model picker lineup (Claude Code ≥2.1.242). Uses Anthropic SDK. The API key is **not** written into the file — `apiKeyHelper` reads it from `AGENTO_ANTHROPIC_API_KEY`, which AgentO injects into the agent's environment.
   - For `openrouter` and `fireworks`: automatically starts a local **Anthropic Scrubber proxy** that strips unsupported fields (e.g., `context_management`) from requests before forwarding to the upstream.
   - For `openai-compatible`: automatically starts a local **OpenAI-to-Anthropic proxy** (`src/proxy/openai-proxy.ts`) that translates OpenAI API requests/responses (including SSE streaming) to Anthropic format, then forwards to the upstream.
   - For `responses-compatible`: automatically starts a local **Responses Proxy** (`src/proxy/responses-proxy.ts`) that translates Anthropic requests to the OpenAI Responses API format with streaming support.
@@ -536,7 +575,7 @@ Each supported agent has a dedicated adapter that translates AgentO's generic co
   
 - **Qwen CLI** (supports `openai-compatible`, `fireworks`, `openrouter`, `custom-api`): Generates `~/.qwen/settings.json` with OpenAI-compatible provider structure and passes capability flags via `generationConfig.modalities`. During launch, OpenAI o-series, gpt-5 and newer, and unrecognized models on `api.openai.com` use a local pass-through proxy that swaps `max_tokens` for `max_completion_tokens`; known legacy models such as gpt-4 remain direct. Other gateways remain direct unless the model name matches a proxied family. For gpt-6 and newer with tools, the proxy sets `reasoning_effort: "none"`; reasoning-only families that refuse that value (`gpt-6.1-sol`, `gpt-6-astra`) are replayed once through `/v1/responses` and translated back to Chat Completions, so function tools keep working. The proxy stops during launch cleanup.
   
-- **Codex CLI**: Generates `~/.codex/config.toml` with `wire_api: responses` and `model_providers`, plus a separate `~/.codex/default.config.toml` (flat `model` + `model_provider`) for the active profile. In project scope, splits config between global (`model_providers` + base `model`) and project (`model`) configs. Supports all provider types. Capability flags are not propagated (Codex `responses` API has no modality config).
+- **Codex CLI**: Generates `~/.codex/config.toml` with `wire_api: responses` and `model_providers`, plus a separate `~/.codex/default.config.toml` (flat `model` + `model_provider`) for the active profile. The starting model is `modelSettings.codex.defaultModel ?? defaultModel`; the TUI **c** picker or CLI `--model` can select another profile model for one launch. In project scope, splits config between global (`model_providers` + base `model`) and project (`model`) configs. Supports all provider types. Capability flags are not propagated (Codex `responses` API has no modality config).
 
 - **Copilot** (supports every provider type): No settings file is written. All config is delivered at launch via `COPILOT_MODEL`, `COPILOT_PROVIDER_TYPE`, `COPILOT_PROVIDER_API_KEY`, `COPILOT_PROVIDER_BASE_URL`. Provider types `fireworks` and `openrouter` map to `COPILOT_PROVIDER_TYPE=openai`. Auto-enables `COPILOT_PROVIDER_WIRE_API=responses` for gpt-5 family models.
 
@@ -581,6 +620,7 @@ npm run format     # Prettier
 ```
 src/
 ├── adapters/         # Agent-specific config translators
+├── antigravity/      # Native Google Antigravity CLI (agy) args/catalog/launcher
 ├── cli/commands/     # CLI command implementations
 ├── config/           # Config schema and storage
 ├── launcher/         # Agent launch logic

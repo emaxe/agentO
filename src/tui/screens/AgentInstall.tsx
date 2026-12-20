@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Box, Text } from 'ink';
 import { useKeyInput } from '../use-key-input.js';
 import { getAgent } from '../../agents/registry.js';
+import type { InstallCheckResult } from '../../installers/base.js';
 import type { AgentId } from '../../config/schema.js';
 
 type SubScreen =
@@ -12,19 +13,21 @@ const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', 
 interface AgentInstallProps {
   agentId: AgentId;
   onBack: () => void;
-  onDone: () => void;
+  onDone: (checked: InstallCheckResult) => void;
 }
 
 export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): React.JSX.Element {
-  const [subScreen, setSubScreen] = useState<SubScreen>('choice');
+  const agent = getAgent(agentId, { dev: true });
+  const agentLabel = agent?.label ?? agentId;
+  const installer = agent?.installer;
+  const [subScreen, setSubScreen] = useState<SubScreen>(
+    installer?.manualOnly ? 'manual' : 'choice',
+  );
   const [selectedChoice, setSelectedChoice] = useState(0);
   const [spinnerFrame, setSpinnerFrame] = useState(0);
   const [missingDeps, setMissingDeps] = useState<string[]>([]);
   const [installError, setInstallError] = useState('');
-
-  const agent = getAgent(agentId, { dev: true });
-  const agentLabel = agent?.label ?? agentId;
-  const installer = agent?.installer;
+  const [checkedInstall, setCheckedInstall] = useState<InstallCheckResult | null>(null);
 
   useEffect(() => {
     if (subScreen === 'auto-checking' || subScreen === 'installing') {
@@ -55,8 +58,17 @@ export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): Re
         setSubScreen('installing');
         installer
           .install()
-          .then((result) => {
+          .then(async (result) => {
             if (result.success) {
+              const checked = await installer.checkInstalled();
+              if (!checked.installed) {
+                setInstallError(checked.reason === 'not-found'
+                  ? 'Install command finished, but the CLI is not on PATH.'
+                  : 'Install command finished, but the CLI version could not be verified.');
+                setSubScreen('error-install');
+                return;
+              }
+              setCheckedInstall(checked);
               setSubScreen('success');
             } else {
               setInstallError(result.error ?? 'Unknown error');
@@ -78,7 +90,7 @@ export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): Re
     if (subScreen === 'auto-checking' || subScreen === 'installing') return;
 
     if (key.escape || input === 'q') {
-      if (subScreen === 'choice') {
+      if (subScreen === 'choice' || (subScreen === 'manual' && installer?.manualOnly)) {
         onBack();
       } else {
         setSubScreen('choice');
@@ -99,8 +111,8 @@ export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): Re
       }
     }
 
-    if (subScreen === 'success' && key.return) {
-      onDone();
+    if (subScreen === 'success' && key.return && checkedInstall) {
+      onDone(checkedInstall);
     }
 
     if (subScreen === 'error-env') {
@@ -131,10 +143,6 @@ export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): Re
       }
     }
 
-    if (subScreen === 'manual' && key.escape) {
-      setSubScreen('choice');
-      setSelectedChoice(0);
-    }
   });
 
   const spinner = SPINNER_FRAMES[spinnerFrame];
@@ -229,13 +237,17 @@ export function AgentInstall({ agentId, onBack, onDone }: AgentInstallProps): Re
 
   if (subScreen === 'manual') {
     const instructions = installer?.manualInstructions;
+    const commands =
+      instructions?.windows && process.platform === 'win32'
+        ? instructions.windows.commands
+        : instructions?.commands;
     return (
       <Box flexDirection="column" padding={1}>
         <Text bold>Manual install: {agentLabel}</Text>
         <Box marginTop={1} flexDirection="column">
           <Text>Run these commands:</Text>
           <Box marginTop={1} flexDirection="column">
-            {instructions?.commands.map((cmd, i) => (
+            {commands?.map((cmd, i) => (
               <Text key={i} color="cyan">
                 {' '}
                 {cmd}

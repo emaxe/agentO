@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { spawnCommand, spawnCommandSync } from '../platform/spawn.js';
+import { spawnCommand } from '../platform/spawn.js';
 import { shellPathResolver } from '../launcher/shell-path-resolver.js';
 import { createNpmInstaller, runNpm } from './npm.js';
-import { errnoError, failingChild, fakeChild, syncResult } from '../test-utils/spawn-fakes.js';
+import { errnoError, failingChild, fakeChild, fakeProbe, syncResult } from '../test-utils/spawn-fakes.js';
 
 vi.mock('../platform/spawn.js', () => ({
   spawnCommand: vi.fn(),
@@ -18,9 +18,43 @@ const config = {
   command: 'claude',
   packageName: '@anthropic-ai/claude-code',
   docsUrl: 'https://docs.anthropic.com/en/docs/claude-code/setup',
+  displayName: 'Claude Code',
 } as const;
 
 const RESOLVED_PATH = '/resolved/bin';
+const NPM_LOCATION = {
+  path: '/home/u/.npm-global/bin/claude',
+  realPath: '/home/u/.npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+};
+const NATIVE_LOCATION = {
+  path: '/home/u/.local/bin/claude',
+  realPath: '/home/u/.local/share/claude/versions/2.1.346',
+};
+
+function npmInstaller(location = NPM_LOCATION) {
+  return createNpmInstaller(config, {
+    platform: 'linux',
+    locate: async () => location,
+  });
+}
+
+function mockProbes(available: string[], action = () => fakeChild(0)) {
+  vi.mocked(spawnCommand).mockImplementation((cmd, args) => {
+    if (args.length === 1 && args[0] === '--version') {
+      return available.includes(cmd)
+        ? fakeProbe(syncResult({ stdout: '1.0.0' }))
+        : fakeProbe(syncResult({ status: null, error: errnoError('ENOENT') }));
+    }
+    return action();
+  });
+}
+
+function launches(): Array<[string, readonly string[]]> {
+  return vi
+    .mocked(spawnCommand)
+    .mock.calls.filter(([, args]) => !(args.length === 1 && args[0] === '--version'))
+    .map(([cmd, args]) => [cmd, args]);
+}
 
 describe('createNpmInstaller', () => {
   const installer = createNpmInstaller(config, { platform: 'linux' });
@@ -32,7 +66,7 @@ describe('createNpmInstaller', () => {
 
   describe('install', () => {
     it('calls npm install -g with the resolved PATH and invalidates it on success', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(0));
+      mockProbes([], () => fakeChild(0));
 
       const result = await installer.install();
 
@@ -49,8 +83,20 @@ describe('createNpmInstaller', () => {
       expect(shellPathResolver.invalidate).toHaveBeenCalledTimes(1);
     });
 
+    it('supports install flags such as --ignore-scripts', async () => {
+      const flagged = createNpmInstaller(
+        { ...config, installFlags: ['--ignore-scripts'] },
+        { platform: 'linux' },
+      );
+      mockProbes([], () => fakeChild(0));
+
+      await flagged.install();
+
+      expect(launches()).toEqual([['npm', ['install', '-g', '--ignore-scripts', '@anthropic-ai/claude-code']]]);
+    });
+
     it('does not invalidate the PATH when npm fails', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(1, 'boom'));
+      mockProbes([], () => fakeChild(1, 'boom'));
 
       const result = await installer.install();
 
@@ -65,85 +111,161 @@ describe('createNpmInstaller', () => {
     });
 
     it('falls back to a generic message when npm prints nothing', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(2));
+      mockProbes([], () => fakeChild(2));
 
       expect((await installer.install()).error).toBe('npm exited with code 2');
     });
   });
 
   describe('update', () => {
-    it('calls npm update -g and resolves success on exit 0', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(0));
+    it('installs the latest package for an npm-owned executable', async () => {
+      mockProbes([], () => fakeChild(0));
 
-      const result = await installer.update();
+      const result = await npmInstaller().update();
+
       expect(result.success).toBe(true);
-      expect(spawnCommand).toHaveBeenCalledWith(
-        'npm',
-        ['update', '-g', '@anthropic-ai/claude-code'],
-        expect.objectContaining({ stdio: ['ignore', 'inherit', 'pipe'], shell: false }),
-      );
+      expect(launches()).toEqual([
+        [
+          'npm',
+          [
+            'install',
+            '-g',
+            '@anthropic-ai/claude-code@latest',
+            '--prefix',
+            '/home/u/.npm-global',
+          ],
+        ],
+      ]);
       expect(shellPathResolver.invalidate).toHaveBeenCalled();
     });
 
-    it('strips the version tag from the package name', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(0));
-      const tagged = createNpmInstaller({ ...config, packageName: '@qwen-code/qwen-code@latest' });
-
-      await tagged.update?.();
-
-      expect(spawnCommand).toHaveBeenCalledWith(
-        'npm',
-        ['update', '-g', '@qwen-code/qwen-code'],
-        expect.anything(),
+    it('strips the version tag before appending @latest and targets the active npm prefix', async () => {
+      mockProbes([], () => fakeChild(0));
+      const tagged = createNpmInstaller(
+        { ...config, packageName: '@qwen-code/qwen-code@latest' },
+        {
+          platform: 'linux',
+          locate: async () => ({
+            path: '/usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js',
+            realPath: '/usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js',
+          }),
+        },
       );
+
+      await tagged.update();
+
+      expect(launches()).toEqual([
+        [
+          'npm',
+          ['install', '-g', '@qwen-code/qwen-code@latest', '--prefix', '/usr/local'],
+        ],
+      ]);
     });
 
     it('resolves failure on non-zero exit', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(1, 'npm err'));
+      mockProbes([], () => fakeChild(1, 'npm err'));
 
-      const result = await installer.update();
+      const result = await npmInstaller().update();
       expect(result.success).toBe(false);
       expect(result.error).toContain('npm err');
+    });
+
+    it('refuses guessed package-manager updates for a non-npm executable', async () => {
+      mockProbes([]);
+
+      const result = await npmInstaller(NATIVE_LOCATION).update();
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(NATIVE_LOCATION.path);
+      expect(result.error).toContain(config.docsUrl);
+      expect(launches()).toEqual([]);
+    });
+
+  });
+
+  describe('update (missing executable)', () => {
+    it('reports not installed without running npm', async () => {
+      mockProbes([]);
+      const missing = createNpmInstaller(config, {
+        platform: 'linux',
+        locate: async () => null,
+      });
+
+      const result = await missing.update();
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('not installed');
+      expect(launches()).toEqual([]);
     });
   });
 
   describe('uninstall', () => {
-    it('calls npm uninstall -g and resolves success on exit 0', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(0));
-
-      const result = await installer.uninstall();
-      expect(result.success).toBe(true);
-      expect(spawnCommand).toHaveBeenCalledWith(
-        'npm',
-        ['uninstall', '-g', '@anthropic-ai/claude-code'],
-        expect.objectContaining({ stdio: ['ignore', 'inherit', 'pipe'], shell: false }),
+    it('removes the clean package name for an npm-owned executable', async () => {
+      mockProbes([], () => fakeChild(0));
+      const tagged = createNpmInstaller(
+        { ...config, packageName: '@qwen-code/qwen-code@latest' },
+        {
+          platform: 'linux',
+          locate: async () => ({
+            path: '/usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js',
+            realPath: '/usr/local/lib/node_modules/@qwen-code/qwen-code/cli.js',
+          }),
+        },
       );
+
+      const result = await tagged.uninstall();
+
+      expect(result.success).toBe(true);
+      expect(launches()).toEqual([
+        [
+          'npm',
+          [
+            'uninstall',
+            '-g',
+            '@qwen-code/qwen-code',
+            '--prefix',
+            '/usr/local',
+          ],
+        ],
+      ]);
       expect(shellPathResolver.invalidate).toHaveBeenCalled();
     });
 
     it('resolves failure on non-zero exit', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(1, 'npm err'));
+      mockProbes([], () => fakeChild(1, 'npm err'));
 
-      const result = await installer.uninstall();
+      const result = await npmInstaller().uninstall();
       expect(result.success).toBe(false);
       expect(result.error).toContain('npm err');
+    });
+
+    it('does not run npm uninstall against a foreign installation', async () => {
+      mockProbes([]);
+
+      const result = await npmInstaller(NATIVE_LOCATION).uninstall();
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('Cannot safely uninstall');
+      expect(result.error).toContain(config.docsUrl);
+      expect(launches()).toEqual([]);
     });
   });
 
   describe('permission errors', () => {
     const stderr = 'npm error code EACCES\nnpm error syscall mkdir';
 
-    it('suggests sudo / a user prefix on POSIX', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(243, stderr));
+    it('suggests a user-writable prefix on POSIX without recommending sudo', async () => {
+      mockProbes([], () => fakeChild(243, stderr));
 
       const result = await runNpm(['install', '-g', 'x'], { platform: 'linux' });
 
       expect(result.error).toContain('EACCES');
-      expect(result.error).toContain('sudo');
+      expect(result.error).toContain('npm config set prefix ~/.npm-global');
+      expect(result.error).not.toContain('sudo');
     });
 
     it('suggests the %APPDATA%\\npm prefix on Windows', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(243, 'npm error code EPERM'));
+      mockProbes([], () => fakeChild(243, 'npm error code EPERM'));
 
       const result = await runNpm(['install', '-g', 'x'], { platform: 'win32' });
 
@@ -151,7 +273,7 @@ describe('createNpmInstaller', () => {
     });
 
     it('adds no hint for unrelated failures', async () => {
-      vi.mocked(spawnCommand).mockReturnValue(fakeChild(1, 'npm error 404 Not Found'));
+      mockProbes([], () => fakeChild(1, 'npm error 404 Not Found'));
 
       const result = await runNpm(['install', '-g', 'x'], { platform: 'win32' });
 
@@ -161,61 +283,67 @@ describe('createNpmInstaller', () => {
 
   describe('checkInstalled', () => {
     it('probes --version with a timeout and the resolved PATH', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(
-        syncResult({ stdout: 'claude 1.2.3 (Claude)\n' }),
+      vi.mocked(spawnCommand).mockReturnValue(
+        fakeProbe(syncResult({ stdout: 'claude 1.2.3 (Claude)\n' })),
       );
 
       const result = await installer.checkInstalled();
 
       expect(result).toEqual({ installed: true, version: '1.2.3' });
-      expect(spawnCommandSync).toHaveBeenCalledWith(
+      expect(spawnCommand).toHaveBeenCalledWith(
         'claude',
         ['--version'],
         expect.objectContaining({
-          encoding: 'utf8',
-          timeout: 10_000,
+          stdio: ['ignore', 'pipe', 'pipe'],
           env: expect.objectContaining({ PATH: RESOLVED_PATH }),
         }),
       );
     });
 
     it('reports installed without a version when the output has none', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(syncResult({ stdout: 'ok' }));
+      vi.mocked(spawnCommand).mockReturnValue(fakeProbe(syncResult({ stdout: 'ok' })));
 
       expect(await installer.checkInstalled()).toEqual({ installed: true });
     });
 
     it('reports reason not-found on ENOENT', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(
-        syncResult({ status: null, error: errnoError('ENOENT') }),
+      vi.mocked(spawnCommand).mockReturnValue(
+        fakeProbe(syncResult({ status: null, error: errnoError('ENOENT') })),
       );
 
       expect(await installer.checkInstalled()).toEqual({ installed: false, reason: 'not-found' });
     });
 
-    it('reports reason timeout on ETIMEDOUT', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(
-        syncResult({ status: null, signal: 'SIGTERM', error: errnoError('ETIMEDOUT') }),
-      );
-
-      expect(await installer.checkInstalled()).toEqual({ installed: false, reason: 'timeout' });
+    it('times out without blocking the event loop', async () => {
+      vi.useFakeTimers();
+      try {
+        const process = fakeProbe();
+        const kill = vi.spyOn(process, 'kill');
+        vi.mocked(spawnCommand).mockReturnValue(process);
+        const result = installer.checkInstalled();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(result).resolves.toEqual({ installed: false, reason: 'timeout' });
+        expect(kill).toHaveBeenCalledWith('SIGKILL');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('reports reason timeout when only SIGTERM is visible', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(syncResult({ status: null, signal: 'SIGTERM' }));
+      vi.mocked(spawnCommand).mockReturnValue(fakeProbe(syncResult({ status: null, signal: 'SIGTERM' })));
 
       expect(await installer.checkInstalled()).toEqual({ installed: false, reason: 'timeout' });
     });
 
     it('reports reason failed on a non-zero exit', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(syncResult({ status: 1 }));
+      vi.mocked(spawnCommand).mockReturnValue(fakeProbe(syncResult({ status: 1 })));
 
       expect(await installer.checkInstalled()).toEqual({ installed: false, reason: 'failed' });
     });
 
     it('reports reason failed on other spawn errors', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(
-        syncResult({ status: null, error: errnoError('EACCES') }),
+      vi.mocked(spawnCommand).mockReturnValue(
+        fakeProbe(syncResult({ status: null, error: errnoError('EACCES') })),
       );
 
       expect(await installer.checkInstalled()).toEqual({ installed: false, reason: 'failed' });
@@ -224,10 +352,10 @@ describe('createNpmInstaller', () => {
 
   describe('checkEnvironment', () => {
     it('is ok when npm --version succeeds, probed with the resolved PATH', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(syncResult({ stdout: '10.0.0' }));
+      mockProbes(['npm']);
 
       expect(await installer.checkEnvironment()).toEqual({ ok: true, missing: [] });
-      expect(spawnCommandSync).toHaveBeenCalledWith(
+      expect(spawnCommand).toHaveBeenCalledWith(
         'npm',
         ['--version'],
         expect.objectContaining({ env: expect.objectContaining({ PATH: RESOLVED_PATH }) }),
@@ -235,9 +363,7 @@ describe('createNpmInstaller', () => {
     });
 
     it('reports npm missing', async () => {
-      vi.mocked(spawnCommandSync).mockReturnValue(
-        syncResult({ status: null, error: errnoError('ENOENT') }),
-      );
+      mockProbes([]);
 
       expect(await installer.checkEnvironment()).toEqual({ ok: false, missing: ['npm'] });
     });

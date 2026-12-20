@@ -1,7 +1,8 @@
 import type { Profile, ProfileModel, Provider } from '../config/schema.js';
+import { getLegacyBaseModel, requireProfileModel } from '../config/profile-models.js';
 
 export interface ResolvedBaseModel {
-  /** The profile entry marked `tier: 'base'`, or the first one when untiered. */
+  /** Explicit defaultModel, or the legacy `tier: 'base'` / first entry. */
   model: ProfileModel;
   /** The provider that entry points at. */
   provider: Provider;
@@ -21,7 +22,9 @@ export interface ResolvedBaseModel {
  * provider that is not in `providers`.
  */
 export function resolveBaseModel(profile: Profile, providers: Provider[]): ResolvedBaseModel {
-  const model = profile.models.find((m) => m.tier === 'base') ?? profile.models[0];
+  const model = profile.modelSettings
+    ? requireProfileModel(profile, profile.modelSettings.defaultModel, 'default model')
+    : getLegacyBaseModel(profile);
   if (!model) throw new Error(`Profile "${profile.name}" has no models`);
 
   const provider = providers.find((p) => p.id === model.providerId);

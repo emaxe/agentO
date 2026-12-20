@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, cleanup } from 'ink-testing-library';
 
 let homeDir = '';
+vi.mock('../../installers/shared.js', async (original) => ({
+  ...(await original<typeof import('../../installers/shared.js')>()),
+  probeVersion: vi.fn(async () => ({ installed: true })),
+}));
+
 vi.mock('node:os', async (original) => ({
   ...(await original<typeof import('node:os')>()),
   homedir: () => homeDir,

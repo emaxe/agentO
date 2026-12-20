@@ -1,7 +1,7 @@
 /**
- * The agent list is sorted by install status, so a not-installed agent can move
- * to the bottom after the version check. The highlighted row and the agent that
- * preview/launch resolve must stay the same agent after that reorder.
+ * Background install checks must not move rows under the cursor: the order is
+ * frozen when the picker opens, statuses update in place, and the highlighted
+ * row and the agent that preview/launch resolve stay the same agent.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -117,14 +117,14 @@ describe('Launch wizard agent sorting', () => {
     await settle();
     stdin.write('\r');
 
-    // After the checks, Beta (installed) is first and Alpha (not installed) is
-    // last. The cursor must stay on Alpha, which is what the user sees.
+    // After the checks Alpha shows its new not-installed state in place, the
+    // original order is preserved, and the cursor stays on Alpha.
     const agentStep = await poll(
       lastFrame,
       (f) => f.includes('v preview') && f.includes('▶ Alpha (not installed)'),
-      'cursor keeps Alpha highlighted after sorting',
+      'cursor keeps Alpha highlighted after status refresh',
     );
-    expect(agentStep.indexOf('▶ Alpha')).toBeGreaterThan(agentStep.indexOf('Beta'));
+    expect(agentStep.indexOf('▶ Alpha')).toBeLessThan(agentStep.indexOf('Beta'));
 
     await settle();
     stdin.write('v');

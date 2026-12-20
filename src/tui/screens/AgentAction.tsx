@@ -48,17 +48,44 @@ export function AgentAction({
       setSubScreen('error');
       return;
     }
+    const action = mode === 'update' ? installer.update : installer.uninstall;
+    if (!action) {
+      setActionError(
+        `${mode === 'update' ? 'Update' : 'Uninstall'} is not supported for ${agentLabel}`,
+      );
+      setSubScreen('error');
+      return;
+    }
 
     setSubScreen('running');
-    const promise = mode === 'update' ? installer.update!() : installer.uninstall!();
-    promise
-      .then((result) => {
-        if (result.success) {
-          setSubScreen('success');
-        } else {
+    Promise.resolve()
+      .then(() => action.call(installer))
+      .then(async (result) => {
+        if (!result.success) {
           setActionError(result.error ?? 'Unknown error');
           setSubScreen('error');
+          return;
         }
+        // Do not trust a zero exit code alone: confirm the action actually changed what
+        // PATH resolves to, so a shadowed install or wrong-prefix command is not a false success.
+        if (typeof installer.checkInstalled === 'function') {
+          const checked = await installer.checkInstalled();
+          if (mode === 'update' && !checked.installed) {
+            setActionError(
+              `Update command finished, but ${agentLabel} was not found on PATH.`,
+            );
+            setSubScreen('error');
+            return;
+          }
+          if (mode === 'uninstall' && checked.installed) {
+            setActionError(
+              `Uninstall command finished, but ${agentLabel} is still installed${checked.version ? ` (version ${checked.version})` : ''}. Check PATH or remove the other installation manually.`,
+            );
+            setSubScreen('error');
+            return;
+          }
+        }
+        setSubScreen('success');
       })
       .catch((err: unknown) => {
         setActionError(String(err));

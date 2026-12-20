@@ -1,4 +1,4 @@
-import type { Profile, Provider, ProviderType } from '../config/schema.js';
+import type { Profile, ProfileModel, Provider, ProviderType } from '../config/schema.js';
 import type { LaunchScope } from '../config/schema.js';
 import type { BackupManifestFile, WriteBackupFile } from '../config/store.js';
 
@@ -31,6 +31,13 @@ export interface AgentAdapter<TConfig extends AgentConfig = AgentConfig> {
    */
   readonly envOnly?: boolean;
 
+  /**
+   * Native CLI authenticated outside AgentO (for example Google Antigravity).
+   * AgentO never reads or writes its settings/auth files, and API profiles
+   * cannot run it; it is launched only through its dedicated native route.
+   */
+  readonly nativeOnly?: boolean;
+
   /** Поддерживаемые типы провайдеров */
   readonly supportedProviderTypes: readonly ProviderType[];
 
@@ -51,6 +58,15 @@ export interface AgentAdapter<TConfig extends AgentConfig = AgentConfig> {
    */
   buildConfig(profile: Profile, providers: Provider[]): TConfig;
 
+  /**
+   * Optional adapter-specific effective model resolution (for example Codex's
+   * own starting-model override). Defaults to the profile default model.
+   */
+  resolveModel?(
+    profile: Profile,
+    providers: Provider[],
+  ): { model: ProfileModel; provider: Provider };
+
   /** Записывает конфиг агента для указанного scope */
   writeConfig(
     config: TConfig,
@@ -64,6 +80,9 @@ export interface AgentAdapter<TConfig extends AgentConfig = AgentConfig> {
    * Нужен адаптерам, у которых один logical scope затрагивает несколько физических файлов.
    */
   restoreConfigFile?(file: BackupManifestFile, scope: LaunchScope, cwd?: string): Promise<void>;
+
+  /** Additional flags containing non-secret, per-session adapter settings. */
+  buildArgs?(profile: Profile): string[];
 
   /**
    * Опционально: возвращает env-переменные, которые нужно инжектировать при запуске агента.

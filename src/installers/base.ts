@@ -21,7 +21,9 @@ export interface InstallResult {
 
 export interface AgentInstaller {
   readonly agentId: AgentId;
-  checkInstalled(): Promise<InstallCheckResult>;
+  /** Only manual installation is offered; the TUI opens the official guide directly. */
+  readonly manualOnly?: boolean;
+  checkInstalled(signal?: AbortSignal): Promise<InstallCheckResult>;
   checkEnvironment(): Promise<EnvCheckResult>;
   install(): Promise<InstallResult>;
   update?(): Promise<InstallResult>;

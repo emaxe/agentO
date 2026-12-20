@@ -11,6 +11,7 @@
  */
 import { ProviderTypeSchema } from './schema.js';
 import type { Provider, Profile, ProfileModel } from './schema.js';
+import { CLAUDE_MODEL_ROLES, profileModelKey } from './profile-models.js';
 
 /** Pre-validation provider input — `type` is `string` because domain validation performs the enum check. */
 export type ProviderInput = Omit<Provider, 'id' | 'type'> & { type: string };
@@ -156,7 +157,46 @@ export function validateProfile(
     }
   }
 
-  // multi-model: every model must have a tier
+  let duplicateModel: ProfileModel | undefined;
+  const seenModels = new Set<string>();
+  for (const model of data.models) {
+    const key = profileModelKey(model);
+    if (seenModels.has(key)) duplicateModel = model;
+    seenModels.add(key);
+  }
+  const throwDuplicate = () => {
+    if (!duplicateModel) return;
+    throw new Error(
+      `Profile contains duplicate model "${duplicateModel.model}" for the same provider.`,
+    );
+  };
+
+  if (data.modelSettings) {
+    throwDuplicate();
+
+    const modelNames = new Set(data.models.map((m) => m.model));
+    const references: Array<[string, string | undefined]> = [
+      ['default model', data.modelSettings.defaultModel],
+      ...CLAUDE_MODEL_ROLES.map(
+        (role): [string, string | undefined] => [
+          `Claude ${role} model`,
+          data.modelSettings?.claude?.[role],
+        ],
+      ),
+      ['Codex default model', data.modelSettings.codex?.defaultModel],
+    ];
+    for (const [label, modelId] of references) {
+      if (!modelId) continue;
+      if (!modelNames.has(modelId)) {
+        throw new Error(
+          `Profile modelSettings references unknown model "${modelId}" (${label}).`,
+        );
+      }
+    }
+    return;
+  }
+
+  // Legacy profiles without explicit model settings keep the old tier contract.
   if (data.models.length > 1) {
     const missingTier = data.models.find((m: ProfileModel) => !m.tier);
     if (missingTier) {

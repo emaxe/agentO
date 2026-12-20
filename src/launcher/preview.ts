@@ -9,6 +9,7 @@
 import { existsSync } from 'node:fs';
 import type { AgentAdapter, LaunchScope } from '../adapters/base.js';
 import { resolveBaseModel } from '../adapters/resolve-base-model.js';
+import { getClaudeModels } from '../config/profile-models.js';
 import type { LaunchMode, Profile, Provider } from '../config/schema.js';
 import { backupExists, getBackupPath, readBackup, type BackupManifest } from '../config/store.js';
 import { findGitRoot, toExcludePattern } from '../config/git-exclude.js';
@@ -25,6 +26,7 @@ export interface LaunchPreview {
   profileName: string;
   cwd: string;
   model: string;
+  claudeAssignments?: { haiku: string; sonnet: string; opus: string; fable?: string; pickerCount: number };
   providerName: string;
   mode: LaunchMode;
   scope: LaunchScope;
@@ -134,13 +136,24 @@ export async function describeLaunch(options: DescribeLaunchOptions): Promise<La
     }
   }
 
+  const effectiveModel =
+    adapter.resolveModel?.(profile, providers) ?? resolveBaseModel(profile, providers);
+  const claude = adapter.id === 'claude-code' && profile.modelSettings ? getClaudeModels(profile) : undefined;
+
   return {
     agentId: adapter.id,
     agentLabel,
     profileName: profile.name,
     cwd,
-    model: resolveBaseModel(profile, providers).model.model,
-    providerName: resolveBaseModel(profile, providers).provider.name,
+    model: effectiveModel.model.model,
+    ...(claude ? { claudeAssignments: {
+      haiku: claude.haiku.model,
+      sonnet: claude.sonnet.model,
+      opus: claude.opus.model,
+      ...(claude.fable ? { fable: claude.fable.model } : {}),
+      pickerCount: profile.models.length > 1 ? profile.models.length : 0,
+    } } : {}),
+    providerName: effectiveModel.provider.name,
     mode,
     scope,
     envOnly: Boolean(adapter.envOnly),
@@ -166,6 +179,17 @@ export function describePreviewLines(preview: LaunchPreview): string[] {
     `Mode:     ${preview.mode} — ${preview.mode === 'child' ? 'config is restored when the agent exits' : 'config stays patched; restore later'}`,
     `Scope:    ${preview.scope} — ${preview.scope === 'global' ? 'home directory config (all projects)' : 'adapter-selected files listed below; may include home directory config'}`,
   ];
+
+  if (preview.claudeAssignments) {
+    const assignments = preview.claudeAssignments;
+    lines.push('Claude model aliases:');
+    for (const role of ['haiku', 'sonnet', 'opus', 'fable'] as const) {
+      lines.push('  ' + role + ': ' + (assignments[role] ?? 'not overridden'));
+    }
+    if (assignments.pickerCount > 0) {
+      lines.push('Claude session model list: ' + assignments.pickerCount + ' entries');
+    }
+  }
 
   if (preview.envOnly) {
     lines.push('Config:   environment variables only (no file is written)');

@@ -13,6 +13,7 @@ import { launchChild } from '../../launcher/child.js';
 import { launchIndependent } from '../../launcher/independent.js';
 import { describeLaunch, describePreviewLines } from '../../launcher/preview.js';
 import { LaunchModeSchema, LaunchScopeSchema, type Profile } from '../../config/schema.js';
+import { applyLaunchModel } from '../../config/profile-models.js';
 import { spawnCommandSync } from '../../platform/spawn.js';
 
 const SUPPORTED_AGENT_IDS = listAgents({ dev: true })
@@ -75,6 +76,7 @@ export function createLaunchCommand(): Command {
     .option('-a, --agent <id>', `Agent id or label (default: last launch) (${SUPPORTED_AGENT_IDS})`)
     .option('-m, --mode <mode>', 'Launch mode: child or independent')
     .option('-s, --scope <scope>', 'Config scope: global or project')
+    .option('--model <model>', 'One-off starting model override from the profile model list')
     .option('-d, --dev', 'Deprecated: accepted for compatibility; all agents are shown')
     .option('--dry-run', 'Print what would be patched without writing anything')
     .action(
@@ -84,6 +86,7 @@ export function createLaunchCommand(): Command {
           agent?: string;
           mode?: string;
           scope?: string;
+          model?: string;
           dev?: boolean;
           dryRun?: boolean;
         },
@@ -155,10 +158,15 @@ export function createLaunchCommand(): Command {
           const scope = scopeResult.data;
 
           const { adapter, command, args } = agentEntry;
+          const effectiveProfile = opts.model ? applyLaunchModel(profile, opts.model) : profile;
 
           // Same gate the TUI wizard uses to decide which agents to offer, so the
           // two never disagree about what is launchable.
-          const incompatible = describeIncompatibility(adapter, profile, config.providers);
+          const incompatible = describeIncompatibility(
+            adapter,
+            effectiveProfile,
+            config.providers,
+          );
           if (incompatible) {
             console.error(`Error: ${incompatible}`);
             process.exit(1);
@@ -169,7 +177,7 @@ export function createLaunchCommand(): Command {
             const preview = await describeLaunch({
               adapter,
               agentLabel: adapter.displayName,
-              profile,
+              profile: effectiveProfile,
               providers: config.providers,
               mode,
               scope,
@@ -187,7 +195,7 @@ export function createLaunchCommand(): Command {
           if (mode === 'child') {
             const exitCode = await launchChild({
               adapter,
-              profile,
+              profile: effectiveProfile,
               providers: config.providers,
               scope,
               command,
@@ -198,7 +206,7 @@ export function createLaunchCommand(): Command {
           } else {
             const execReq = await launchIndependent({
               adapter,
-              profile,
+              profile: effectiveProfile,
               providers: config.providers,
               scope,
               command,

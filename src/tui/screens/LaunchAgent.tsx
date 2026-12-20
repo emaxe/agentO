@@ -15,21 +15,37 @@ import { ScrollableLines } from '../components/ScrollableLines.js';
 import { LaunchPreviewScreen } from './LaunchPreview.js';
 import type { ExecRequest } from '../../launcher/independent.js';
 import type { Profile } from '../../config/schema.js';
+import type { LastLaunch } from '../../config/ui-state.js';
 import type { AgentInstallStatus } from '../../config/store.js';
 
 function LaunchFooter({
   mode,
   scope,
   profile,
+  codexModel,
+  codexDefaultModel,
+  codexOneOff,
 }: {
   mode: string;
   scope: string;
   profile?: Profile | null;
+  codexModel?: string;
+  codexDefaultModel?: string;
+  codexOneOff?: boolean;
 }): React.JSX.Element {
   return (
     <Box flexDirection="column" paddingX={1}>
       {profile && (
         <Text dimColor>{`Profile: ${profile.name} (${profile.models.length} models)`}</Text>
+      )}
+      {codexModel && (
+        <Text dimColor>
+          {`Codex start model: ${codexModel}${
+            codexOneOff
+              ? ` (one-off; profile default: ${codexDefaultModel ?? '?'})`
+              : ' (profile default)'
+          }`}
+        </Text>
       )}
       <Text dimColor>{`mode: ${mode} (m)  |  scope: ${scope} (s)`}</Text>
     </Box>
@@ -38,6 +54,7 @@ function LaunchFooter({
 
 interface LaunchAgentProps {
   initialProfileId?: string;
+  initialLaunch?: LastLaunch;
   repeatLast?: boolean;
   forceReview?: boolean;
   dev?: boolean;
@@ -50,6 +67,7 @@ interface LaunchAgentProps {
 
 export function LaunchAgent({
   initialProfileId,
+  initialLaunch,
   repeatLast,
   forceReview,
   dev,
@@ -61,6 +79,7 @@ export function LaunchAgent({
 }: LaunchAgentProps): React.JSX.Element {
   const { state, actions, computed } = useLaunchWizard({
     initialProfileId,
+    initialLaunch,
     repeatLast,
     forceReview,
     dev,
@@ -218,10 +237,64 @@ export function LaunchAgent({
   }
 
   if (state.step === 'preview') {
-    return <LaunchPreviewScreen preview={state.preview} />;
+    return (
+      <LaunchPreviewScreen
+        preview={state.preview}
+        comparison={state.previewComparison}
+        showDetails={state.showDetails}
+      />
+    );
   }
 
   if (state.step === 'agent') {
+    const selectedAgent = computed.visibleAgents[state.selectedAgent];
+    const selectedIsCodex = selectedAgent?.id === 'codex';
+    if (
+      state.codexModelPickerOpen &&
+      selectedIsCodex &&
+      computed.currentProfile &&
+      state.codexDefaultModel
+    ) {
+      const models = computed.currentProfile.models;
+      const start = Math.max(0, Math.min(state.codexModelCursor - 4, models.length - 10));
+      const end = Math.min(models.length, start + 10);
+      return (
+        <Box flexDirection="column" padding={1}>
+          <Text bold>Codex Start Model</Text>
+          <Text dimColor>↑↓ choose | Enter use for this launch | Esc cancel</Text>
+          <Text dimColor>
+            {`Profile: ${computed.currentProfile.name} · profile default: ${state.codexDefaultModel}`}
+          </Text>
+          <Box flexDirection="column" marginTop={1}>
+            {start > 0 && <Text dimColor> ↑ {start} more</Text>}
+            {models.slice(start, end).map((model, rel) => {
+              const index = start + rel;
+              const focused = index === state.codexModelCursor;
+              const isDefault = model.model === state.codexDefaultModel;
+              const isSelected = model.model === state.selectedCodexModel;
+              return (
+                <Text key={model.model} color={focused ? 'green' : undefined}>
+                  {focused ? '▶ ' : '  '}
+                  {model.label ? `${model.label} (${model.model})` : model.model}
+                  {isDefault ? ' [profile default]' : ''}
+                  {isSelected ? ' [one-off]' : ''}
+                </Text>
+              );
+            })}
+            {end < models.length && <Text dimColor> ↓ {models.length - end} more</Text>}
+          </Box>
+          <Box marginTop={1}>
+            <Text dimColor>
+              One-off for this launch only. Repeat launches, pins, and history use the profile
+              default; press Esc to cancel.
+            </Text>
+          </Box>
+        </Box>
+      );
+    }
+    const codexModel = selectedIsCodex
+      ? (state.selectedCodexModel ?? state.codexDefaultModel)
+      : undefined;
     return (
       <Box flexDirection="column">
         <AgentSelect
@@ -232,6 +305,9 @@ export function LaunchAgent({
           statusChecking={state.statusChecking}
           hiddenAgents={computed.hiddenAgents}
           showReasons={state.showReasons}
+          modelPickerAvailable={
+            selectedIsCodex && (computed.currentProfile?.models.length ?? 0) > 1
+          }
           onSelect={actions.setSelectedAgent}
           onBack={onBack}
         />
@@ -239,6 +315,9 @@ export function LaunchAgent({
           mode={state.launchMode}
           scope={state.launchScope}
           profile={computed.currentProfile}
+          codexModel={codexModel}
+          codexDefaultModel={state.codexDefaultModel}
+          codexOneOff={Boolean(state.selectedCodexModel)}
         />
       </Box>
     );

@@ -81,6 +81,26 @@ describe('ShellPathResolver', () => {
     expect(mockExecFile).toHaveBeenCalledTimes(2);
   });
 
+  it('cannot let a pre-install PATH probe overwrite the refreshed cache', async () => {
+    const resolver = new ShellPathResolver({ platform: 'darwin' });
+    const complete: Array<(path: string) => void> = [];
+    mockExecFile.mockImplementation((_cmd: unknown, args: unknown, _opts: unknown, cb: unknown) => {
+      const callback = cb as (err: Error | null, stdout: string, stderr: string) => void;
+      const delimiter = (args as string[])[2]!.match(/printf '%s%s%s' '([^']+)'/)?.[1] ?? '';
+      complete.push((path) => callback(null, delimiter + path + delimiter, ''));
+      return {} as ReturnType<typeof execFile>;
+    });
+    const old = resolver.resolve();
+    resolver.invalidate();
+    const fresh = resolver.resolve();
+    complete[1]!('/fixture-new/bin');
+    await fresh;
+    complete[0]!('/fixture-old/bin');
+    await old;
+    expect(resolver.getResolvedPath()?.split(':')[0]).toBe('/fixture-new/bin');
+    expect(await resolver.resolve()).toBe(await fresh);
+  });
+
   it('falls back to system PATH on failure', async () => {
     const resolver = new ShellPathResolver({ platform: 'darwin' });
     mockExecFileFailure();
@@ -222,6 +242,7 @@ describe('ShellPathResolver Windows fallback directories', () => {
     'C:\\Users\\me\\.cargo\\bin',
     'C:\\Users\\me\\scoop\\shims',
     'C:\\Program Files\\nodejs',
+    'C:\\Users\\me\\AppData\\Local\\agy\\bin',
   ];
 
   it('appends every well-known directory that exists', async () => {

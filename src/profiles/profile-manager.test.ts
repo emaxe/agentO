@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 let testDir = '';
@@ -309,6 +309,60 @@ describe('profile manager', () => {
         ],
       });
       expect(await listProfiles()).toHaveLength(1);
+    });
+
+    it('leaves a legacy profile shape unchanged in the stored config', async () => {
+      const providerId = await seedProvider();
+      const { addProfile, listProfiles } = await getManager();
+      await addProfile({
+        name: 'Legacy',
+        models: [
+          { providerId, model: 'm1', tier: 'small' },
+          { providerId, model: 'm2', tier: 'base' },
+          { providerId, model: 'm3', tier: 'smart' },
+        ],
+      });
+      const raw = JSON.parse(await readFile(join(testDir, '.agento', 'config.json'), 'utf-8')) as {
+        profiles: Array<Record<string, unknown>>;
+      };
+      expect(raw.profiles[0]).toEqual((await listProfiles())[0]);
+      expect(raw.profiles[0]).not.toHaveProperty('modelSettings');
+      expect((raw.profiles[0]!.models as Array<Record<string, unknown>>).map((m) => m.tier)).toEqual(
+        ['small', 'base', 'smart'],
+      );
+    });
+
+    it('accepts an explicit seven-model untiered profile and rejects dangling assignments', async () => {
+      const providerId = await seedProvider();
+      const { addProfile, updateProfile, listProfiles } = await getManager();
+      const models = [
+        'haiku',
+        'sonnet',
+        'opus',
+        'fable',
+        'extra-1',
+        'extra-2',
+        'extra-3',
+      ].map((model) => ({ providerId, model }));
+      const profile = await addProfile({
+        name: 'Seven',
+        models,
+        modelSettings: {
+          version: 1,
+          defaultModel: 'sonnet',
+          claude: { haiku: 'haiku', sonnet: 'sonnet', opus: 'opus', fable: 'fable' },
+          codex: { defaultModel: 'extra-1' },
+        },
+      });
+      expect(profile.models).toHaveLength(7);
+
+      await expect(
+        updateProfile(profile.id, {
+          models: models.filter((model) => model.model !== 'fable'),
+          modelSettings: profile.modelSettings,
+        }),
+      ).rejects.toThrow(/references unknown model "fable"/);
+      expect((await listProfiles())[0]?.models).toHaveLength(7);
     });
   });
 });

@@ -16,6 +16,7 @@ import {
 } from '../../profiles/profile-manager.js';
 import { listProviders } from '../../providers/provider-manager.js';
 import type { Profile, Provider } from '../../config/schema.js';
+import { getModelAssignmentLabels } from '../../config/profile-models.js';
 
 type Mode = 'list' | 'detail' | 'add' | 'edit' | 'confirm-delete';
 
@@ -186,6 +187,16 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
             setStatus("Cannot remove the last model; press 'e' and edit the model list");
             return;
           }
+          const selected = detailProfile.models[detailModelIndex];
+          if (selected) {
+            const labels = getModelAssignmentLabels(detailProfile, selected.model);
+            if (labels.length > 0) {
+              setStatus(
+                `Cannot remove "${selected.model}": assigned to ${labels.join(', ')}. Press e to reassign or clear these assignments.`,
+              );
+              return;
+            }
+          }
           const newModels = detailProfile.models.filter((_, i) => i !== detailModelIndex);
           updateProfile(detailProfile.id, { models: newModels })
             .then((updated) => {
@@ -198,10 +209,6 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
           return;
         }
         if (input === 'a') {
-          if (detailProfile.models.length >= 3) {
-            setStatus('Maximum 3 models (one per tier)');
-            return;
-          }
           setStatus('');
           setEditStartAddingModel(true);
           setMode('edit');
@@ -245,7 +252,11 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
         providers={providers}
         profiles={profiles}
         onDone={(result) => {
-          return addProfile({ name: result.name, models: result.models })
+          return addProfile({
+            name: result.name,
+            models: result.models,
+            ...(result.modelSettings ? { modelSettings: result.modelSettings } : {}),
+          })
             .then((p) => {
               setStatus(`Added "${p.name}"`);
               setQuery('');
@@ -279,6 +290,7 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
           const updated = await updateProfile(detailProfile.id, {
             name: result.name,
             models: result.models,
+            ...(result.modelSettings ? { modelSettings: result.modelSettings } : {}),
           });
           setDetailProfile(updated);
           setQuery('');

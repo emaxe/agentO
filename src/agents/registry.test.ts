@@ -23,7 +23,16 @@ describe('agent registry', () => {
       'kimi',
       'hermes',
       'hermes-desktop',
+      'agy',
     ]);
+  });
+
+  it('exposes Antigravity CLI as a native-only command', () => {
+    const agent = getAgent('agy');
+    expect(agent?.label).toBe('Antigravity CLI');
+    expect(agent?.command).toBe('agy');
+    expect(agent?.adapter.nativeOnly).toBe(true);
+    expect(agent?.adapter.supportedProviderTypes).toEqual([]);
   });
 
   it('getAgentCommand("codex") returns command and default args', () => {

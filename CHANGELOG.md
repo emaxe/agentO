@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-20
+
+### Added
+
+- Extensible model profiles with optional versioned `modelSettings` (`version: 1`, `defaultModel`, explicit Claude `haiku/sonnet/opus/fable` roles, and Codex `defaultModel`) plus optional model labels. New profiles can contain any number of untiered models from one provider; legacy `small/base/smart` profiles without `modelSettings` remain readable and unchanged until edited, when they are converted with compatible fallbacks (unassigned Fable stays unset). Central validation enforces unique entries and existing references.
+- Shared create/edit profile editor in the TUI: search configured provider models or enter a manual model ID, add/replace/remove/reorder models, edit optional labels, choose default and role assignments, and block deleting models still referenced by assignments until reassigned or cleared. Supports 7+ models.
+- Claude Code maps explicit roles to `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL` / `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_FABLE_MODEL`, and explicitly configured multi-model profiles receive a per-session documented `modelPicker` lineup via `--settings` (Claude Code ≥2.1.242).
+- Codex launch model choice: keyboard-only `c` picker on the agent step (default fast path remains Enter), plus `agento launch --model <model>`. The chosen model is applied as a one-off effective profile consistently to compatibility, preview, confirmation fingerprint, metadata, and child/independent launch config; it is not persisted in last launch or pins, and repeats/pins return to the profile default with review when changed.
+- CLI `agento profile add --models-json` accepts explicit model lists and `modelSettings` without colon splitting; legacy `-m provider:model[:tier]` syntax remains supported.
+- Workspace-scoped quick launches on the TUI home: up to 3 pinned agent+profile combinations and recent runs per canonical Git workspace (or canonical cwd outside Git), with `Tab` focus, `Enter` launch through the existing preview/transaction/confirmation gates, `v` always open Launch Preview (even when a matching confirmation exists), and `p` pin/unpin. Cross-workspace/legacy `Launch last (r)` fallback is clearly marked and always requires review in the current cwd; stale/incompatible references cannot launch. `~/.agento/ui-state.json` gains bounded, versioned workspace history/pins and safe metadata, backward compatible with legacy `lastLaunch`/`confirmedLaunch`.
+- Native Google Antigravity CLI (`agy`) route: `agento agy [--model ID] [--list-models]` and main-menu entry **7** launch the native interactive CLI using existing Google sign-in, with no AgentO API profile/key. AgentO preserves env/auth, never reads or writes auth/settings files, passes only documented `--model` (validated against leading `-`/control chars), and leaves settings/permissions native. The TUI offers immediate **Agent default**, manual model ID input, and a background read-only `agy models` list with timeout/closed stdout parsing, friendly `agy login` fallback without account text, and returns to AgentO after exit. Antigravity remains incompatible with ordinary API profiles; installation is manual, and explicit updates use its native updater.
+
+### Changed
+
+- Launch Preview now starts with a concise What's changed / Where / After exit summary, compares safe public metadata with the previous confirmation for the same workspace, calls out project scope touching global files, env-only vs file changes, backups, and auto/manual restore, keeps warnings/actions visible at 80×24, toggles Technical details with `d`, and includes the full public change list in scrollable technical details when the summary truncates it. Fingerprint changes without a public diff say configuration changed and review is required. CLI `--dry-run` output is unchanged.
+- Installer maintenance uses the active executable on PATH, including its npm prefix or native update path, instead of guessing from available package managers. Installation and maintenance verify the detected CLI; timeouts and unsupported sources no longer look like successful changes.
+
 ## [0.14.1] - 2026-11-01
 
 ### Fixed

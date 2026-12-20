@@ -1,6 +1,6 @@
 {
   "name": "@emaxe/agento",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Launch AI coding agents with reusable model profiles, API providers, and safe config backup and restore.",
   "author": "emaxe",
   "license": "MIT",
@@ -26,6 +26,9 @@
     "kimi-code",
     "hermes",
     "hermes-agent",
+    "antigravity",
+    "google-antigravity",
+    "antigravity-cli",
     "openrouter",
     "openai",
     "responses-api",

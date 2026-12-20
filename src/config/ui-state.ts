@@ -2,9 +2,10 @@
  * Small, non-critical UI state that should survive an agent launch.
  *
  * Kept separate from `~/.agento/config.json`: this file is a convenience cache
- * (last profile/agent/mode/scope) and may be deleted at any time without
- * losing providers or profiles. Reads are intentionally tolerant — a corrupt
- * cache must never stop the TUI from opening.
+ * (last profile/agent/mode/scope, bounded workspace history/pins and a
+ * versioned confirmation digest) and may be deleted at any time without losing
+ * providers or profiles. Reads are intentionally tolerant — a corrupt cache
+ * must never stop the TUI from opening.
  */
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -19,6 +20,7 @@ import {
   type LaunchMode,
   type LaunchScope,
 } from './schema.js';
+import { canonicalWorkspace } from './workspace.js';
 
 export interface LastLaunch {
   profileId: string;
@@ -27,10 +29,57 @@ export interface LastLaunch {
   scope: LaunchScope;
 }
 
+/** Versioned, non-secret public metadata of a reviewed launch (never credentials/config). */
+export interface LaunchMetadata {
+  workspace: string;
+  profileId: string;
+  profileName: string;
+  agentId: AgentId;
+  agentLabel: string;
+  model: string;
+  providerName: string;
+  mode: LaunchMode;
+  scope: LaunchScope;
+  cwd: string;
+  envOnly: boolean;
+  files: Array<{ path: string; action: 'create' | 'update' }>;
+  envKeys: string[];
+  mergeEnabled: boolean;
+}
+
+export interface ConfirmedLaunch {
+  version: 1;
+  fingerprint: string;
+  metadata?: LaunchMetadata;
+}
+
+export interface WorkspaceLaunchEntry {
+  workspace: string;
+  recent: LastLaunch[];
+  pins: LastLaunch[];
+  confirmed?: ConfirmedLaunch;
+}
+
+export interface WorkspaceLaunchHistory {
+  version: 1;
+  entries: WorkspaceLaunchEntry[];
+}
+
 export interface UiState {
   lastLaunch?: LastLaunch;
-  confirmedLaunch?: { version: 1; fingerprint: string };
+  confirmedLaunch?: ConfirmedLaunch;
+  workspaceHistory?: WorkspaceLaunchHistory;
 }
+
+export const MAX_WORKSPACES = 20;
+export const MAX_RECENT_PER_WORKSPACE = 8;
+export const MAX_PINS_PER_WORKSPACE = 3;
+const MAX_FILES = 64;
+const MAX_ENV_KEYS = 128;
+const MAX_ID_LENGTH = 256;
+const MAX_PATH_LENGTH = 4096;
+const MAX_LABEL_LENGTH = 512;
+const FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
 
 function uiStatePath(): string {
   return join(homedir(), '.agento', 'ui-state.json');
@@ -40,37 +89,148 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function boundedString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) return undefined;
+  return value;
+}
+
+function parseLaunchRef(raw: unknown): LastLaunch | undefined {
+  if (!isRecord(raw)) return undefined;
+  const profileId = boundedString(raw.profileId, MAX_ID_LENGTH);
+  const agent = AgentIdSchema.safeParse(raw.agentId);
+  const mode = LaunchModeSchema.safeParse(raw.mode);
+  const scope = LaunchScopeSchema.safeParse(raw.scope);
+  if (!profileId || !agent.success || !mode.success || !scope.success) return undefined;
+  return {
+    profileId,
+    agentId: agent.data,
+    mode: mode.data,
+    scope: scope.data,
+  };
+}
+
+function parseLaunchRefs(raw: unknown, limit: number): LastLaunch[] {
+  if (!Array.isArray(raw)) return [];
+  const result: LastLaunch[] = [];
+  for (const item of raw) {
+    if (result.length >= limit) break;
+    const parsed = parseLaunchRef(item);
+    if (!parsed) continue;
+    if (result.some((existing) => sameRef(existing, parsed))) continue;
+    result.push(parsed);
+  }
+  return result;
+}
+
+function parseLaunchMetadata(raw: unknown): LaunchMetadata | undefined {
+  if (!isRecord(raw)) return undefined;
+  const workspace = boundedString(raw.workspace, MAX_PATH_LENGTH);
+  const profileId = boundedString(raw.profileId, MAX_ID_LENGTH);
+  const profileName = boundedString(raw.profileName, MAX_LABEL_LENGTH);
+  const agent = AgentIdSchema.safeParse(raw.agentId);
+  const agentLabel = boundedString(raw.agentLabel, MAX_LABEL_LENGTH);
+  const model = boundedString(raw.model, MAX_LABEL_LENGTH);
+  const providerName = boundedString(raw.providerName, MAX_LABEL_LENGTH);
+  const mode = LaunchModeSchema.safeParse(raw.mode);
+  const scope = LaunchScopeSchema.safeParse(raw.scope);
+  const cwd = boundedString(raw.cwd, MAX_PATH_LENGTH);
+  if (
+    !workspace ||
+    !profileId ||
+    !profileName ||
+    !agent.success ||
+    !agentLabel ||
+    !model ||
+    !providerName ||
+    !mode.success ||
+    !scope.success ||
+    !cwd ||
+    typeof raw.envOnly !== 'boolean' ||
+    typeof raw.mergeEnabled !== 'boolean' ||
+    !Array.isArray(raw.files) ||
+    !Array.isArray(raw.envKeys)
+  ) {
+    return undefined;
+  }
+  const files: LaunchMetadata['files'] = [];
+  for (const file of raw.files) {
+    if (files.length >= MAX_FILES) break;
+    if (!isRecord(file)) continue;
+    const path = boundedString(file.path, MAX_PATH_LENGTH);
+    const action =
+      file.action === 'create' || file.action === 'update' ? file.action : undefined;
+    if (path && action) files.push({ path, action });
+  }
+  const envKeys: string[] = [];
+  for (const key of raw.envKeys) {
+    if (envKeys.length >= MAX_ENV_KEYS) break;
+    const parsed = boundedString(key, MAX_ID_LENGTH);
+    if (parsed) envKeys.push(parsed);
+  }
+  return {
+    workspace,
+    profileId,
+    profileName,
+    agentId: agent.data,
+    agentLabel,
+    model,
+    providerName,
+    mode: mode.data,
+    scope: scope.data,
+    cwd,
+    envOnly: raw.envOnly,
+    files,
+    envKeys,
+    mergeEnabled: raw.mergeEnabled,
+  };
+}
+
+function parseConfirmedLaunch(raw: unknown): ConfirmedLaunch | undefined {
+  if (!isRecord(raw) || raw.version !== 1) return undefined;
+  if (typeof raw.fingerprint !== 'string' || !FINGERPRINT_PATTERN.test(raw.fingerprint)) {
+    return undefined;
+  }
+  const metadata = parseLaunchMetadata(raw.metadata);
+  return {
+    version: 1,
+    fingerprint: raw.fingerprint,
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function parseWorkspaceHistory(raw: unknown): WorkspaceLaunchHistory | undefined {
+  if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.entries)) return undefined;
+  const entries: WorkspaceLaunchEntry[] = [];
+  for (const rawEntry of raw.entries) {
+    if (entries.length >= MAX_WORKSPACES) break;
+    if (!isRecord(rawEntry)) continue;
+    const workspace = boundedString(rawEntry.workspace, MAX_PATH_LENGTH);
+    if (!workspace || entries.some((entry) => entry.workspace === workspace)) continue;
+    const recent = parseLaunchRefs(rawEntry.recent, MAX_RECENT_PER_WORKSPACE);
+    const pins = parseLaunchRefs(rawEntry.pins, MAX_PINS_PER_WORKSPACE);
+    const confirmed = parseConfirmedLaunch(rawEntry.confirmed);
+    if (recent.length === 0 && pins.length === 0 && !confirmed) continue;
+    entries.push({
+      workspace,
+      recent,
+      pins,
+      ...(confirmed ? { confirmed } : {}),
+    });
+  }
+  if (entries.length === 0) return undefined;
+  return { version: 1, entries };
+}
+
 /** Parses untrusted JSON into a {@link UiState}, dropping anything unknown. */
 export function parseUiState(raw: unknown): UiState {
-  if (!isRecord(raw) || !isRecord(raw.lastLaunch)) return {};
-  const last = raw.lastLaunch;
-  const agent = AgentIdSchema.safeParse(last.agentId);
-  const mode = LaunchModeSchema.safeParse(last.mode);
-  const scope = LaunchScopeSchema.safeParse(last.scope);
-  if (
-    typeof last.profileId !== 'string' ||
-    !last.profileId ||
-    !agent.success ||
-    !mode.success ||
-    !scope.success
-  ) {
-    return {};
-  }
-  const confirmation =
-    isRecord(raw.confirmedLaunch) &&
-    raw.confirmedLaunch.version === 1 &&
-    typeof raw.confirmedLaunch.fingerprint === 'string' &&
-    /^[a-f0-9]{64}$/.test(raw.confirmedLaunch.fingerprint)
-      ? { confirmedLaunch: { version: 1 as const, fingerprint: raw.confirmedLaunch.fingerprint } }
-      : {};
+  if (!isRecord(raw)) return {};
+  const lastLaunch = parseLaunchRef(raw.lastLaunch);
+  const confirmedLaunch = parseConfirmedLaunch(raw.confirmedLaunch);
+  const workspaceHistory = parseWorkspaceHistory(raw.workspaceHistory);
   return {
-    ...confirmation,
-    lastLaunch: {
-      profileId: last.profileId,
-      agentId: agent.data,
-      mode: mode.data,
-      scope: scope.data,
-    },
+    ...(lastLaunch ? { lastLaunch } : {}),
+    ...(confirmedLaunch ? { confirmedLaunch } : {}),
+    ...(workspaceHistory ? { workspaceHistory } : {}),
   };
 }
 
@@ -85,14 +245,134 @@ export async function readUiState(): Promise<UiState> {
   }
 }
 
-/** Records the launch the user just started, preserving any other UI state. */
-export async function writeLastLaunch(lastLaunch: LastLaunch, fingerprint?: string): Promise<void> {
+async function writeUiState(state: UiState): Promise<void> {
+  await mkdir(join(homedir(), '.agento'), { recursive: true, mode: 0o700 });
+  await writeJsonAtomic(uiStatePath(), state);
+}
+
+function sameRef(a: LastLaunch, b: LastLaunch): boolean {
+  return (
+    a.profileId === b.profileId &&
+    a.agentId === b.agentId &&
+    a.mode === b.mode &&
+    a.scope === b.scope
+  );
+}
+
+function sameCombination(a: LastLaunch, b: LastLaunch): boolean {
+  return a.profileId === b.profileId && a.agentId === b.agentId;
+}
+
+export function getWorkspaceEntry(
+  state: UiState,
+  workspace: string,
+): WorkspaceLaunchEntry | undefined {
+  return state.workspaceHistory?.entries.find((entry) => entry.workspace === workspace);
+}
+
+export function previousConfirmationForWorkspace(
+  state: UiState,
+  workspace: string,
+): ConfirmedLaunch | undefined {
+  return getWorkspaceEntry(state, workspace)?.confirmed ?? state.confirmedLaunch;
+}
+
+export interface WriteLastLaunchOptions {
+  cwd?: string;
+  metadata?: LaunchMetadata;
+}
+
+/**
+ * Records a successfully prepared launch, preserving other UI state.
+ *
+ * Passing `options` also updates the bounded workspace history for the
+ * canonical workspace. Confirmation metadata is public, non-secret launch
+ * metadata only; credentials and generated configs never enter this file.
+ */
+export async function writeLastLaunch(
+  lastLaunch: LastLaunch,
+  fingerprint?: string,
+  options?: WriteLastLaunchOptions,
+): Promise<void> {
   const current = await readUiState();
-  const next: UiState = {
+  const metadata = options?.metadata;
+  const confirmed: ConfirmedLaunch | undefined = fingerprint
+    ? {
+        version: 1,
+        fingerprint,
+        ...(metadata ? { metadata } : {}),
+      }
+    : current.confirmedLaunch;
+  let next: UiState = {
     ...current,
     lastLaunch,
-    ...(fingerprint ? { confirmedLaunch: { version: 1 as const, fingerprint } } : {}),
+    ...(fingerprint ? { confirmedLaunch: confirmed } : {}),
   };
-  await mkdir(join(homedir(), '.agento'), { recursive: true, mode: 0o700 });
-  await writeJsonAtomic(uiStatePath(), next);
+
+  if (options && (metadata || options.cwd)) {
+    const cwd = options.cwd ?? metadata?.cwd ?? process.cwd();
+    const workspace = metadata?.workspace ?? canonicalWorkspace(cwd);
+    const existing = getWorkspaceEntry(current, workspace);
+    const recent = [lastLaunch, ...(existing?.recent ?? []).filter((item) => !sameRef(item, lastLaunch))].slice(
+      0,
+      MAX_RECENT_PER_WORKSPACE,
+    );
+    const workspaceConfirmed = fingerprint
+      ? {
+          version: 1 as const,
+          fingerprint,
+          ...(metadata ? { metadata } : {}),
+        }
+      : existing?.confirmed;
+    const entry: WorkspaceLaunchEntry = {
+      workspace,
+      recent,
+      pins: existing?.pins ?? [],
+      ...(workspaceConfirmed ? { confirmed: workspaceConfirmed } : {}),
+    };
+    const entries = [
+      entry,
+      ...(current.workspaceHistory?.entries ?? []).filter((item) => item.workspace !== workspace),
+    ].slice(0, MAX_WORKSPACES);
+    next = {
+      ...next,
+      workspaceHistory: { version: 1, entries },
+    };
+  }
+
+  await writeUiState(next);
+}
+
+/** Pins or unpins an agent+profile launch combination for a workspace. */
+export async function setWorkspacePin(
+  cwd: string,
+  launch: LastLaunch,
+  pinned: boolean,
+): Promise<UiState> {
+  const current = await readUiState();
+  const workspace = canonicalWorkspace(cwd);
+  const entries = current.workspaceHistory?.entries ?? [];
+  const existing = entries.find((entry) => entry.workspace === workspace);
+  const base: WorkspaceLaunchEntry = existing ?? { workspace, recent: [], pins: [] };
+  const pins = pinned
+    ? [launch, ...base.pins.filter((item) => !sameCombination(item, launch))].slice(
+        0,
+        MAX_PINS_PER_WORKSPACE,
+      )
+    : base.pins.filter((item) => !sameCombination(item, launch));
+  const changed: WorkspaceLaunchEntry = { ...base, pins };
+  const hasData = changed.recent.length > 0 || changed.pins.length > 0 || Boolean(changed.confirmed);
+  const nextEntries = existing
+    ? entries.map((entry) => (entry.workspace === workspace ? changed : entry))
+    : hasData
+      ? [changed, ...entries].slice(0, MAX_WORKSPACES)
+      : entries;
+  const next: UiState = {
+    ...current,
+    ...(nextEntries.length > 0
+      ? { workspaceHistory: { version: 1, entries: nextEntries } }
+      : {}),
+  };
+  await writeUiState(next);
+  return next;
 }

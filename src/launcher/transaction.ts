@@ -35,6 +35,8 @@ export interface ExecRequest {
   cleanup?: () => Promise<void>;
   agentId?: string;
   profileId?: string;
+  /** Native CLI session: AgentO does not manage config files or restore anything. */
+  native?: boolean;
   /** Non-fatal notices raised while preparing the launch, for the caller to print. */
   warnings?: string[];
 }
@@ -441,6 +443,11 @@ function createLaunchCleanup(
 export async function prepareLaunchTransaction(
   options: LaunchTransactionOptions,
 ): Promise<LaunchTransactionResult> {
+  if (options.adapter.nativeOnly) {
+    throw new Error(
+      `${options.adapter.displayName} uses native authentication and cannot run through profile launch transactions.`,
+    );
+  }
   if (options.adapter.envOnly) return prepareLaunchTransactionUnlocked(options);
   return withConfigOperation(() => prepareLaunchTransactionUnlocked(options));
 }
@@ -449,7 +456,7 @@ async function prepareLaunchTransactionUnlocked(
   options: LaunchTransactionOptions,
 ): Promise<LaunchTransactionResult> {
   const { adapter, profile, providers, scope, cwd } = options;
-  const args = options.args ?? [];
+  const args = [...(options.args ?? []), ...(adapter.buildArgs?.(profile) ?? [])];
 
   // env-only agents are configured exclusively through the child environment:
   // there is no config file to back up, patch, restore or git-exclude. Writing a

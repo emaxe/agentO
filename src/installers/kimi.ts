@@ -1,71 +1,70 @@
-import type { AgentInstaller, InstallCheckResult, EnvCheckResult, InstallResult } from './base.js';
-import type { AgentId } from '../config/schema.js';
-import { commandAvailable, probeVersion, runCommand, type InstallerOptions } from './shared.js';
+import type { AgentInstaller } from './base.js';
+import {
+  commandAvailable,
+  probeVersion,
+  runCommand,
+  type InstallerOptions,
+} from './shared.js';
+import { createLocator, locationMatches, manualActionError } from './provenance.js';
 
-const INSTALL_SCRIPT = 'curl -LsSf https://code.kimi.com/install.sh | bash';
-const WINDOWS_MANUAL = [
-  'pip install kimi-cli',
-  '# or, with uv: uv tool install --python 3.13 kimi-cli',
-  '# Install uv: https://docs.astral.sh/uv/getting-started/installation/',
-];
+const LEGACY_PACKAGE = 'kimi-cli';
+const DOCS_URL = 'https://www.kimi.com/code/docs/en/kimi-code-cli/guides/migration';
+const UV_INSTALL = 'uv tool install --python 3.13 kimi-cli';
 
 /**
- * Installer for Kimi Code CLI.
- *
- * Kimi Code is distributed as a Python package (kimi-cli) on PyPI.
- *
- * - POSIX: the official shell script, which bootstraps the `uv` package manager and runs
- *   `uv tool install --python 3.13 kimi-cli`. Manual fallback: `curl -LsSf https://code.kimi.com/install.sh | bash`.
- * - win32: `uv tool install` directly when `uv` is present, otherwise manual only.
- *   The shell script is never run on Windows.
+ * This AgentO adapter manages the legacy ~/.kimi configuration. The modern
+ * @moonshot-ai/kimi-code distribution reads ~/.kimi-code instead, and is not
+ * an in-place upgrade of this adapter. Don't replace a user's active Kimi.
  */
 export function createKimiInstaller(options: InstallerOptions = {}): AgentInstaller {
   const platform = options.platform ?? process.platform;
-  const windows = platform === 'win32';
-
-  const runUv = (args: string[]): Promise<InstallResult> => runCommand('uv', args);
-  const runScript = (): Promise<InstallResult> => runCommand('bash', ['-c', INSTALL_SCRIPT]);
-
+  const locate = createLocator(options);
   return {
-    agentId: 'kimi' as AgentId,
-
+    agentId: 'kimi',
     manualInstructions: {
-      commands: windows ? WINDOWS_MANUAL : [INSTALL_SCRIPT],
-      docsUrl: 'https://www.kimi.com/code/docs/en/kimi-code-cli/getting-started.html',
-      windows: { commands: WINDOWS_MANUAL },
+      commands: [
+        UV_INSTALL,
+        '# Install uv if missing: https://docs.astral.sh/uv/getting-started/installation/',
+        '# AgentO manages legacy kimi-cli only; the modern kimi-code CLI needs a different adapter.',
+      ],
+      docsUrl: DOCS_URL,
     },
-
-    /** Checks whether `kimi --version` succeeds and parses the version string. */
-    async checkInstalled(): Promise<InstallCheckResult> {
-      return probeVersion('kimi');
+    async checkInstalled(signal) {
+      const result = await probeVersion('kimi', undefined, signal);
+      if (!result.installed) return result;
+      const location = await locate('kimi');
+      // A known modern npm or native installation must not be reported as a
+      // confirmed match for the legacy config. Keep unknown provenance unknown.
+      if (location && locationMatches(location, (candidate) =>
+        candidate.includes('/@moonshot-ai/kimi-code/') ||
+        candidate.includes('/.kimi-code/'),
+      )) return { installed: false, reason: 'failed' };
+      return result;
     },
-
-    /** POSIX needs `curl` or `wget` for the install script; Windows needs `uv`. */
-    async checkEnvironment(): Promise<EnvCheckResult> {
-      if (windows) {
-        return (await commandAvailable('uv'))
-          ? { ok: true, missing: [] }
-          : { ok: false, missing: ['uv'] };
+    async checkEnvironment() {
+      return (await commandAvailable('uv'))
+        ? { ok: true, missing: [] }
+        : { ok: false, missing: ['uv'] };
+    },
+    async install() {
+      if (await locate('kimi')) {
+        return { success: false, error: 'A Kimi executable is already on PATH. AgentO will not replace it or migrate its data automatically.' };
       }
-      const curlOk = await commandAvailable('curl');
-      const wgetOk = await commandAvailable('wget');
-      if (!curlOk && !wgetOk) {
-        return { ok: false, missing: ['curl', 'wget'] };
+      return runCommand('uv', ['tool', 'install', '--python', '3.13', LEGACY_PACKAGE], { platform });
+    },
+    async update() {
+      const location = await locate('kimi');
+      if (!location || !locationMatches(location, (candidate) => candidate.includes('/uv/tools/kimi-cli/'))) {
+        return manualActionError('update', 'legacy Kimi CLI', location, ['uv tool upgrade kimi-cli (only for legacy uv installs)'], DOCS_URL);
       }
-      return { ok: true, missing: [] };
+      return runCommand('uv', ['tool', 'upgrade', LEGACY_PACKAGE], { platform });
     },
-
-    async install(): Promise<InstallResult> {
-      return windows ? runUv(['tool', 'install', '--python', '3.13', 'kimi-cli']) : runScript();
-    },
-
-    /** POSIX re-runs the install script; Windows upgrades through uv. */
-    async update(): Promise<InstallResult> {
-      return windows ? runUv(['tool', 'upgrade', 'kimi-cli']) : runScript();
-    },
-
-    async uninstall(): Promise<InstallResult> {
-      return runUv(['tool', 'uninstall', 'kimi-cli']);
+    async uninstall() {
+      const location = await locate('kimi');
+      if (!location || !locationMatches(location, (candidate) => candidate.includes('/uv/tools/kimi-cli/'))) {
+        return manualActionError('uninstall', 'legacy Kimi CLI', location, [], DOCS_URL);
+      }
+      return runCommand('uv', ['tool', 'uninstall', LEGACY_PACKAGE], { platform });
     },
   };
 }

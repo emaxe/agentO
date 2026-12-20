@@ -10,7 +10,8 @@ import type { Profile, Provider } from '../config/schema.js';
 import { resolveCustomApiUrl } from '../config/schema.js';
 import type { BackupManifestFile, WriteBackupFile } from '../config/store.js';
 import { DEFAULT_BASE_URLS } from '../config/defaults.js';
-import { resolveBaseModel } from './resolve-base-model.js';
+import { resolveBaseModel, type ResolvedBaseModel } from './resolve-base-model.js';
+import { requireProfileModel } from '../config/profile-models.js';
 
 export interface CodexModelProvider {
   name: string;
@@ -118,8 +119,21 @@ export class CodexAdapter implements AgentAdapter<CodexConfig> {
     );
   }
 
+  resolveModel(profile: Profile, providers: Provider[]): ResolvedBaseModel {
+    const codexDefault = profile.modelSettings?.codex?.defaultModel;
+    if (codexDefault) {
+      const model = requireProfileModel(profile, codexDefault, 'Codex default model');
+      const provider = providers.find((candidate) => candidate.id === model.providerId);
+      if (!provider) {
+        throw new Error(`Provider not found for id: ${model.providerId} (profile "${profile.name}")`);
+      }
+      return { model, provider };
+    }
+    return resolveBaseModel(profile, providers);
+  }
+
   buildConfig(profile: Profile, providers: Provider[]): CodexConfig {
-    const { model: base, provider } = resolveBaseModel(profile, providers);
+    const { model: base, provider } = this.resolveModel(profile, providers);
 
     const providerKey = deriveProviderKey(provider.name);
     const envKey = deriveEnvKey(providerKey);
@@ -177,7 +191,7 @@ export class CodexAdapter implements AgentAdapter<CodexConfig> {
   }
 
   buildEnv(profile: Profile, providers: Provider[]): Record<string, string> {
-    const { provider } = resolveBaseModel(profile, providers);
+    const { provider } = this.resolveModel(profile, providers);
 
     const providerKey = deriveProviderKey(provider.name);
     const envKey = deriveEnvKey(providerKey);

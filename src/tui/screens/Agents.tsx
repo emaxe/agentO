@@ -1,3 +1,4 @@
+import type { InstallCheckResult } from '../../installers/base.js';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Box, Text } from 'ink';
 import { useStableSelection } from '../use-stable-selection.js';
@@ -29,6 +30,7 @@ interface AgentStatus {
   scope: 'global' | 'project';
   configPath: string;
   modified: boolean;
+  native?: boolean;
 }
 
 interface AgentsProps {
@@ -68,6 +70,17 @@ export function Agents({
     const result: AgentStatus[] = [];
     for (const adapter of adapters) {
       const paths = adapter.configPaths(cwd);
+      if (adapter.nativeOnly) {
+        result.push({
+          adapterId: adapter.id,
+          displayName: adapter.displayName,
+          scope: 'global',
+          configPath: paths.global,
+          modified: false,
+          native: true,
+        });
+        continue;
+      }
       for (const scope of SCOPES) {
         result.push({
           adapterId: adapter.id,
@@ -106,6 +119,7 @@ export function Agents({
 
   const performRestore = useCallback(
     (target: AgentStatus) => {
+      if (target.native) return;
       const adapter = listAdapters({ dev }).find((a) => a.id === target.adapterId);
       if (!adapter) return;
       const restoreCwd = initialTarget?.cwd ?? process.cwd();
@@ -200,7 +214,13 @@ export function Agents({
       if (input === 'i' || input === 'u' || input === 'd') {
         const id = filteredStatuses[selectedIndex]?.adapterId;
         const agent = id ? getAgent(id) : undefined;
-        if (agent?.installer)
+        const allowed =
+          input === 'i'
+            ? Boolean(agent?.installer)
+            : input === 'u'
+              ? Boolean(agent?.installer?.update)
+              : Boolean(agent?.installer?.uninstall);
+        if (agent && allowed)
           setManagement({
             agentId: agent.id,
             mode: input === 'i' ? 'install' : input === 'u' ? 'update' : 'uninstall',
@@ -221,21 +241,36 @@ export function Agents({
     { textInput: searchOpen },
   );
 
-  const finishManagement = async (success: boolean) => {
+  const finishManagement = async (success: boolean, installed?: InstallCheckResult) => {
     if (!management) return;
     const action = management;
     setManagement(null);
     if (!success) return;
-    const status = { installed: action.mode !== 'uninstall' };
-    if (agentStatusCache) agentStatusCache[action.agentId] = status;
-    onAgentStatusChange?.(action.agentId, status);
     setBusy(true);
     try {
+      const checked = installed ?? (await getAgent(action.agentId)?.installer?.checkInstalled());
+      if (!checked || (!checked.installed && checked.reason !== 'not-found')) {
+        setStatus(`${action.agentId}: command finished, but the active CLI could not be verified`);
+        return;
+      }
+      const status = {
+        installed: checked.installed,
+        ...(checked.version ? { version: checked.version } : {}),
+      };
+      if (agentStatusCache) agentStatusCache[action.agentId] = status;
+      onAgentStatusChange?.(action.agentId, status);
       const cache = await readAgentStatusCache();
       await writeAgentStatusCache({ ...cache, [action.agentId]: status });
-      setStatus(`${action.agentId}: ${status.installed ? 'installed' : 'uninstalled'}`);
+      if (action.mode === 'uninstall' && status.installed) {
+        setStatus(`${action.agentId}: still on PATH; another copy may be installed`);
+      } else if (!status.installed && action.mode !== 'uninstall') {
+        setStatus(`${action.agentId}: not found on PATH after ${action.mode}`);
+      } else {
+        const version = status.version ? ` (${status.version})` : '';
+        setStatus(`${action.agentId}: ${status.installed ? 'installed' : 'uninstalled'}${version}`);
+      }
     } catch (err) {
-      setStatus(`Error: agent changed, but status cache could not be saved: ${String(err)}`);
+      setStatus(`Error: agent status could not be verified or saved: ${String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -246,8 +281,8 @@ export function Agents({
       <AgentInstall
         agentId={management.agentId}
         onBack={() => setManagement(null)}
-        onDone={() => {
-          void finishManagement(true);
+        onDone={(checked) => {
+          void finishManagement(true, checked);
         }}
       />
     ) : (
@@ -328,7 +363,7 @@ export function Agents({
             <Box key={`${s.adapterId}-${s.scope}`} flexDirection="column">
               <Text color={i === selectedIndex ? 'green' : undefined}>
                 {i === selectedIndex ? '▶ ' : '  '}
-                {s.displayName} [{s.scope}]:{' '}
+                {s.displayName} [{s.native ? 'native' : s.scope}]:{' '}
                 <Text color={s.modified ? 'yellow' : 'green'}>
                   {s.modified ? 'modified' : 'original'}
                 </Text>

@@ -46,6 +46,14 @@ async function runAdd(models: string): Promise<void> {
   await createProfileCommand().parseAsync(['add', '-n', 'work', '-m', models], { from: 'user' });
 }
 
+async function runAddJson(name: string, payload: unknown): Promise<void> {
+  const { createProfileCommand } = await import('./profile.js');
+  await createProfileCommand().parseAsync(
+    ['add', '-n', name, '--models-json', JSON.stringify(payload)],
+    { from: 'user' },
+  );
+}
+
 async function savedModel(): Promise<{ providerId: string; model: string }> {
   const { listProfiles } = await import('../../profiles/profile-manager.js');
   return (await listProfiles())[0]!.models[0]!;
@@ -103,5 +111,39 @@ describe('agento profile add', () => {
     const message = errorSpy.mock.calls.map((c) => String(c[0])).join(' ');
     expect(message).toMatch(/NoSuchProvider/);
     expect(message).toMatch(/provider|name/i);
+  });
+
+  it('accepts an explicit seven-model list and assignments via --models-json', async () => {
+    const names = ['haiku', 'sonnet', 'opus', 'fable', 'extra:1', 'extra-2', 'extra-3'];
+    await runAddJson('claude', {
+      models: names.map((model) => ({ provider: 'Acme', model })),
+      modelSettings: {
+        version: 1,
+        defaultModel: 'sonnet',
+        claude: { haiku: 'haiku', sonnet: 'sonnet', opus: 'opus', fable: 'fable' },
+        codex: { defaultModel: 'extra:1' },
+      },
+    });
+    expect(process.exitCode).toBe(0);
+    const { listProfiles } = await import('../../profiles/profile-manager.js');
+    const profile = (await listProfiles()).find((item) => item.name === 'claude')!;
+    expect(profile.models.map((model) => model.model)).toEqual(names);
+    expect(profile.models.every((model) => model.tier === undefined)).toBe(true);
+    expect(profile.modelSettings).toEqual({
+      version: 1,
+      defaultModel: 'sonnet',
+      claude: { haiku: 'haiku', sonnet: 'sonnet', opus: 'opus', fable: 'fable' },
+      codex: { defaultModel: 'extra:1' },
+    });
+  });
+
+  it('rejects a dangling assignment in --models-json through central validation', async () => {
+    await runAddJson('broken', {
+      models: [{ provider: 'Acme', model: 'm1' }],
+      modelSettings: { version: 1, defaultModel: 'missing' },
+    });
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const message = errorSpy.mock.calls.map((call) => call.map(String).join(' ')).join(' ');
+    expect(message).toMatch(/references unknown model/i);
   });
 });

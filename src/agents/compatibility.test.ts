@@ -92,6 +92,15 @@ describe('describeIncompatibility', () => {
   });
 });
 
+describe('native-only agents', () => {
+  it('never offers Antigravity CLI for ordinary API profiles', () => {
+    const reason = describeIncompatibility(adapterFor('agy'), profile, [provider()]);
+    expect(reason).toMatch(/native Google sign-in/i);
+    expect(canRunProfile(adapterFor('agy'), profile, [provider()])).toBe(false);
+    expect(canRunProfile(adapterFor('agy'), profile, [])).toBe(false);
+  });
+});
+
 describe('canRunProfile', () => {
   it('mirrors describeIncompatibility', () => {
     expect(canRunProfile(adapterFor('qwen'), profile, [provider()])).toBe(true);

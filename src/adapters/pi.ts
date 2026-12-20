@@ -9,6 +9,7 @@ import type { Profile, Provider, ProviderType } from '../config/schema.js';
 import { resolveCustomApiUrl } from '../config/schema.js';
 import { mergeAgentConfig } from './merge-config.js';
 import { resolveBaseModel } from './resolve-base-model.js';
+import { getDefaultProfileModel } from '../config/profile-models.js';
 
 export interface PiConfig {
   defaultProvider?: string;
@@ -90,13 +91,15 @@ export class PiAdapter implements AgentAdapter<PiConfig> {
   }
 
   buildConfig(profile: Profile, providers: Provider[]): PiConfig {
-    const provider = providers.find((p) => p.id === profile.models[0].providerId);
+    const selected = profile.modelSettings ? getDefaultProfileModel(profile) : profile.models[0];
+    if (!selected) return {};
+    const provider = providers.find((p) => p.id === selected.providerId);
     if (!provider) return {};
 
     const piProvider = mapToPiProvider(provider.type, provider);
     if (!piProvider) return {};
 
-    const modelId = profile.models[0].model;
+    const modelId = selected.model;
 
     // Build models.json content with provider override + custom model so PI
     // can resolve the model from the profile instead of falling back to the

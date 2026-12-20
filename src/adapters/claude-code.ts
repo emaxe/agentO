@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { writeJsonAtomic } from '../config/atomic-write.js';
 import type { AgentAdapter, AgentConfigPaths } from './base.js';
 import type { LaunchScope } from './base.js';
-import type { ModelTier, Profile, ProfileModel, Provider } from '../config/schema.js';
+import type { Profile, Provider } from '../config/schema.js';
 import { resolveCustomApiUrl } from '../config/schema.js';
 import { mergeAgentConfig } from './merge-config.js';
 import { DEFAULT_ANTHROPIC_BASE_URLS } from '../config/defaults.js';
 import { resolveBaseModel } from './resolve-base-model.js';
+import { getClaudeModels } from '../config/profile-models.js';
 
 export interface ClaudeCodeConfig {
   $schema?: string;
@@ -39,10 +40,6 @@ export const CLAUDE_API_KEY_ENV = 'AGENTO_ANTHROPIC_API_KEY';
  */
 const API_KEY_HELPER = `sh -c 'printf %s "$${CLAUDE_API_KEY_ENV}"'`;
 
-function pickByTier(models: ProfileModel[], tier: ModelTier, fallback: ProfileModel): ProfileModel {
-  return models.find((m) => m.tier === tier) ?? fallback;
-}
-
 export class ClaudeCodeAdapter implements AgentAdapter<ClaudeCodeConfig> {
   readonly id = 'claude-code';
   readonly displayName = 'Claude Code';
@@ -54,6 +51,24 @@ export class ClaudeCodeAdapter implements AgentAdapter<ClaudeCodeConfig> {
     'openai-compatible',
     'responses-compatible',
   ] as const;
+
+  buildArgs(profile: Profile): string[] {
+    if (!profile.modelSettings || profile.models.length < 2) return [];
+    // Claude Code ignores modelPicker in project settings. --settings applies
+    // it to this process only, in both scopes, without changing the user's
+    // persistent picker or overriding managed settings.
+    return [
+      '--settings',
+      JSON.stringify({
+        modelPicker: {
+          options: profile.models.map(({ model, label }) => ({
+            model,
+            ...(label ? { label } : {}),
+          })),
+        },
+      }),
+    ];
+  }
 
   configPaths(cwd?: string): AgentConfigPaths {
     return {
@@ -70,15 +85,18 @@ export class ClaudeCodeAdapter implements AgentAdapter<ClaudeCodeConfig> {
   }
 
   buildConfig(profile: Profile, providers: Provider[]): ClaudeCodeConfig {
-    // Базовая модель: явный tier=base, иначе первая в списке.
     const { model: base, provider: baseProvider } = resolveBaseModel(profile, providers);
-
-    // Если в профиле одна модель — она применяется ко всем уровням.
-    const small = pickByTier(profile.models, 'small', base);
-    const smart = pickByTier(profile.models, 'smart', base);
+    const claude = getClaudeModels(profile);
+    const roleModels = [
+      claude.defaultModel,
+      claude.haiku,
+      claude.sonnet,
+      claude.opus,
+      ...(claude.fable ? [claude.fable] : []),
+    ];
 
     // Claude Code supports only one provider per profile
-    const providerIds = new Set([small.providerId, base.providerId, smart.providerId]);
+    const providerIds = new Set(roleModels.map((model) => model.providerId));
     if (providerIds.size > 1) {
       throw new Error(
         `Claude Code supports only one provider per profile. Found providers for different tiers: ${[...providerIds].join(', ')}`,
@@ -86,11 +104,12 @@ export class ClaudeCodeAdapter implements AgentAdapter<ClaudeCodeConfig> {
     }
 
     const env: Record<string, string> = {
-      ANTHROPIC_MODEL: base.model,
-      ANTHROPIC_SMALL_FAST_MODEL: small.model,
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: small.model,
-      ANTHROPIC_DEFAULT_SONNET_MODEL: base.model,
-      ANTHROPIC_DEFAULT_OPUS_MODEL: smart.model,
+      ANTHROPIC_MODEL: claude.defaultModel.model,
+      ANTHROPIC_SMALL_FAST_MODEL: claude.haiku.model,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: claude.haiku.model,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: claude.sonnet.model,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: claude.opus.model,
+      ...(claude.fable ? { ANTHROPIC_DEFAULT_FABLE_MODEL: claude.fable.model } : {}),
     };
     let anthropicBase: string | undefined;
     if (baseProvider.type === 'custom-api') {

@@ -8,6 +8,7 @@ import { piAdapter } from '../adapters/pi.js';
 import { kiloAdapter } from '../adapters/kilo.js';
 import { kimiAdapter } from '../adapters/kimi.js';
 import { hermesAdapter, hermesDesktopAdapter } from '../adapters/hermes.js';
+import { agyAdapter } from '../adapters/agy.js';
 import { claudeCodeInstaller } from '../installers/claude-code.js';
 import { openCodeInstaller } from '../installers/opencode.js';
 import { qwenInstaller } from '../installers/qwen.js';
@@ -18,6 +19,7 @@ import { piInstaller } from '../installers/pi.js';
 import { kiloInstaller } from '../installers/kilo.js';
 import { kimiInstaller } from '../installers/kimi.js';
 import { hermesInstaller, hermesDesktopInstaller } from '../installers/hermes.js';
+import { agyInstaller } from '../installers/agy.js';
 import type { AgentAdapter } from '../adapters/base.js';
 import type { AgentId } from '../config/schema.js';
 import type { AgentInstaller } from '../installers/base.js';
@@ -121,6 +123,13 @@ const AGENTS: readonly AgentRegistryEntry[] = [
     command: 'hermes',
     args: ['desktop'],
     installer: hermesDesktopInstaller,
+  },
+  {
+    id: 'agy',
+    label: 'Antigravity CLI',
+    adapter: agyAdapter,
+    command: 'agy',
+    installer: agyInstaller,
   },
 ];
 

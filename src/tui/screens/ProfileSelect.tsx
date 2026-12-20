@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Text } from 'ink';
 import { SelectList } from '../components/SelectList.js';
 import type { Profile, Provider } from '../../config/schema.js';
+import { getDefaultProfileModel } from '../../config/profile-models.js';
 
 interface ProfileSelectProps {
   profiles: Profile[];
@@ -36,7 +37,7 @@ export function ProfileSelect({
           query ? 'No matching profiles.' : 'No profiles configured. Set up AgentO to continue.'
         }
         renderItem={(profile, i, isSelected) => {
-          const model = profile.models.find((m) => m.tier === 'base') ?? profile.models[0];
+          const model = getDefaultProfileModel(profile);
           return (
             <Text color={isSelected ? 'green' : undefined} wrap="truncate-end">
               {isSelected ? '▶ ' : '  '}
