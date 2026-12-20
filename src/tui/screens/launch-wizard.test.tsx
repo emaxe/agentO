@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 
 let homeDir = '';
 
@@ -76,8 +76,9 @@ describe('Launch wizard mode/scope footer', () => {
   });
 
   afterEach(async () => {
+    cleanup();
     vi.restoreAllMocks();
-    await rm(homeDir, { recursive: true, force: true });
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('shows the effective mode and scope with the selected profile', async () => {

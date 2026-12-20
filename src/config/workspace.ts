@@ -5,7 +5,7 @@ import { findGitRoot } from './git-exclude.js';
 function canonicalPath(path: string): string {
   const absolute = resolve(path);
   try {
-    return realpathSync(absolute);
+    return realpathSync.native(absolute);
   } catch {
     return absolute;
   }

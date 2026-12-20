@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 import type { AgentInstaller } from '../../installers/base.js';
 
 let homeDir = '';
@@ -105,8 +105,9 @@ describe('Launch wizard agent sorting', () => {
   });
 
   afterEach(async () => {
+    cleanup();
     vi.restoreAllMocks();
-    await rm(homeDir, { recursive: true, force: true });
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('previews the highlighted agent after install status reorders the list', async () => {

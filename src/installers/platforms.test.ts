@@ -5,7 +5,7 @@ import type { ExecutableLocation } from './shared.js';
 import { createCopilotInstaller } from './copilot.js';
 import { createGooseInstaller } from './goose.js';
 import { createKimiInstaller } from './kimi.js';
-import { createOpenCodeInstaller, openCodeInstaller } from './opencode.js';
+import { createOpenCodeInstaller } from './opencode.js';
 import { createClaudeCodeInstaller, claudeCodeInstaller } from './claude-code.js';
 import { createCodexInstaller, codexInstaller } from './codex.js';
 import { createKiloInstaller, kiloInstaller } from './kilo.js';
@@ -98,14 +98,15 @@ describe('documented installer configs', () => {
   });
 
   it('OpenCode v2 uses the current docs script and @opencode/cli package', async () => {
-    expect(openCodeInstaller.manualInstructions.commands).toContain(
+    const openCode = createOpenCodeInstaller({ platform: 'linux' });
+    expect(openCode.manualInstructions.commands).toContain(
       'curl -fsSL https://opencode.ai/v2/install | bash',
     );
-    expect(openCodeInstaller.manualInstructions.commands).toContain(
+    expect(openCode.manualInstructions.commands).toContain(
       'npm install -g @opencode/cli',
     );
-    expect(openCodeInstaller.manualInstructions.commands.join('\n')).not.toContain('opencode-ai');
-    expect(openCodeInstaller.manualInstructions.windows?.commands.join('\n')).toContain(
+    expect(openCode.manualInstructions.commands.join('\n')).not.toContain('opencode-ai');
+    expect(openCode.manualInstructions.windows?.commands.join('\n')).toContain(
       'Windows package managers are not supported',
     );
 

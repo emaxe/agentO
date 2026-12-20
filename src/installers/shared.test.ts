@@ -81,7 +81,10 @@ describe('runCommand', () => {
     try {
       const child = controllableChild();
       vi.mocked(spawnCommand).mockReturnValue(child);
-      const result = runCommand('npm', ['install', '-g', 'pkg'], { timeoutMs: 5000 });
+      const result = runCommand('npm', ['install', '-g', 'pkg'], {
+        timeoutMs: 5000,
+        platform: 'linux',
+      });
       await vi.advanceTimersByTimeAsync(5000);
       await expect(result).resolves.toEqual({
         success: false,

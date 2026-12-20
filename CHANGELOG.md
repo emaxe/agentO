@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Launch Preview now starts with a concise What's changed / Where / After exit summary, compares safe public metadata with the previous confirmation for the same workspace, calls out project scope touching global files, env-only vs file changes, backups, and auto/manual restore, keeps warnings/actions visible at 80×24, toggles Technical details with `d`, and includes the full public change list in scrollable technical details when the summary truncates it. Fingerprint changes without a public diff say configuration changed and review is required. CLI `--dry-run` output is unchanged.
 - Installer maintenance uses the active executable on PATH, including its npm prefix or native update path, instead of guessing from available package managers. Installation and maintenance verify the detected CLI; timeouts and unsupported sources no longer look like successful changes.
 
+### Fixed
+
+- Workspace identity now resolves Windows short (8.3) paths through the native realpath call so recent launches and pins stay attached to the same canonical workspace path.
+- Updated runtime dependencies `cross-spawn` (7.1.2) and `ws` (8.23.4) to patched versions without the reported high/critical advisories.
+
 ## [0.14.1] - 2026-11-01
 
 ### Fixed
