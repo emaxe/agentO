@@ -37,8 +37,11 @@ afterEach(() => {
 
 async function waitForFrame(view: ReturnType<typeof render>, text: string) {
   await vi.waitFor(() => expect(view.lastFrame()).toContain(text));
-  // Ink subscribes to stdin in an effect after rendering the new screen.
-  await new Promise((resolve) => setImmediate(resolve));
+  // Ink subscribes to stdin and re-registers the current key handler in a passive
+  // effect after the frame is written. Let that effect flush before injecting a key,
+  // otherwise a loaded runner can drop the key or invoke the previous handler.
+  await vi.waitFor(() => expect(view.stdin.listenerCount('readable')).toBeGreaterThan(0));
+  await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 async function setup() {
