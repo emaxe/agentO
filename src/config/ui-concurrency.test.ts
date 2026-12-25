@@ -4,10 +4,19 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIsolatedEnvironment } from '../test-utils/isolated-environment.js';
+import { canonicalWorkspace } from './workspace.js';
 import type { LastLaunch } from './ui-state.js';
 
 let fixture: ReturnType<typeof createIsolatedEnvironment>;
 let other: string;
+/**
+ * Workspace keys are what production stores, so compare against the same
+ * canonical form. On win32 the fixture path can keep an 8.3 short name
+ * (`RUNNER~1`) while `canonicalWorkspace` expands it through the native
+ * realpath call, and the two would never match.
+ */
+let projectWorkspace: string;
+let otherWorkspace: string;
 const ref = (profileId: string): LastLaunch => ({
   profileId,
   agentId: 'claude-code',
@@ -21,6 +30,8 @@ beforeEach(async () => {
   // is nested in the caller's own repository.
   await mkdir(join(fixture.project, '.git', 'info'), { recursive: true });
   await mkdir(join(other, '.git', 'info'), { recursive: true });
+  projectWorkspace = canonicalWorkspace(fixture.project);
+  otherWorkspace = canonicalWorkspace(other);
   vi.resetModules();
 });
 afterEach(() => {
@@ -37,11 +48,11 @@ describe('UI state concurrent mutations', () => {
     const state = await readUiState();
     expect(state.workspaceHistory?.entries).toHaveLength(2);
     expect(
-      state.workspaceHistory?.entries.find((e) => e.workspace === fixture.project)?.pins,
+      state.workspaceHistory?.entries.find((e) => e.workspace === projectWorkspace)?.pins,
     ).toEqual([ref('pin')]);
-    expect(state.workspaceHistory?.entries.find((e) => e.workspace === other)?.recent).toEqual([
-      ref('recent'),
-    ]);
+    expect(
+      state.workspaceHistory?.entries.find((e) => e.workspace === otherWorkspace)?.recent,
+    ).toEqual([ref('recent')]);
   });
 
   it('preserves pins and deduplicated recent entries in the same workspace', async () => {
@@ -135,13 +146,13 @@ it('retains separate and shared workspace mutations from two real processes', as
       '});',
   );
   const state = await readUiState();
-  const entry = state.workspaceHistory?.entries.find((e) => e.workspace === fixture.project);
+  const entry = state.workspaceHistory?.entries.find((e) => e.workspace === projectWorkspace);
   expect(entry?.pins.map((p) => p.profileId).sort()).toEqual(['pin1', 'pin2']);
   expect(entry?.recent).toEqual([ref('recent2')]);
   expect(entry?.confirmed?.fingerprint).toBe('c'.repeat(64));
-  expect(state.workspaceHistory?.entries.find((e) => e.workspace === other)?.recent).toEqual([
-    ref('recent1'),
-  ]);
+  expect(
+    state.workspaceHistory?.entries.find((e) => e.workspace === otherWorkspace)?.recent,
+  ).toEqual([ref('recent1')]);
 });
 
 it('filters untrusted extra values on write, not just on subsequent read', async () => {
