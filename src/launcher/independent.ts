@@ -1,6 +1,8 @@
 import type { AgentAdapter, LaunchScope } from '../adapters/base.js';
 import type { Profile, Provider } from '../config/schema.js';
 import { prepareLaunchTransaction, type ExecRequest } from './transaction.js';
+import { runPreparedSession, sessionExitCode, waitForAgent } from './session.js';
+import { describeLocalError, diagnosticSecrets, localErrorAction } from '../config/errors.js';
 
 export type { ExecRequest } from './transaction.js';
 
@@ -12,6 +14,7 @@ export interface IndependentLaunchOptions {
   command: string;
   args?: string[];
   cwd?: string;
+  confirmation?: import('./launch-plan.js').LaunchConfirmation;
 }
 
 /**
@@ -27,6 +30,29 @@ export interface IndependentLaunchOptions {
  * (e.g. via `agento restore`).
  */
 export async function launchIndependent(options: IndependentLaunchOptions): Promise<ExecRequest> {
-  const { execReq } = await prepareLaunchTransaction(options);
-  return execReq;
+  const { execReq, cleanup, stopProxy } = await prepareLaunchTransaction(options);
+  const warnings = [...(execReq.warnings ?? [])];
+  if (stopProxy)
+    warnings.push(
+      'The temporary proxy stops when the agent exits. Config stays patched; run agento restore -a ' +
+        options.adapter.id +
+        ' -s ' +
+        options.scope +
+        (options.scope === 'project' ? ' from the same project directory.' : '.'),
+    );
+  return { ...execReq, warnings, rollback: cleanup, ...(stopProxy ? { stopProxy } : {}) };
+}
+
+/** Wait asynchronously so the in-process proxy can serve the running agent. */
+export async function executeIndependent(request: ExecRequest, cwd: string): Promise<number> {
+  const outcome = await runPreparedSession(request, () => waitForAgent(request, cwd));
+  const secrets = diagnosticSecrets(request.env);
+  if (outcome.error !== undefined) {
+    console.error('Error: failed to start "' + request.command + '": ' +
+      (describeLocalError(outcome.error, secrets)));
+    const action = localErrorAction(outcome.error);
+    if (action) console.error(action);
+  }
+  if (outcome.cleanupError !== undefined) console.error('Error: launch cleanup failed:', describeLocalError(outcome.cleanupError, secrets), 'Use agento restore if a backup remains.');
+  return sessionExitCode(outcome);
 }

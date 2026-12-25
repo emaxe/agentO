@@ -26,6 +26,86 @@ afterEach(() => {
 const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
 
 describe('responsive TUI', () => {
+  it.each([[60,16],[80,24],[100,30],[120,40],[140,40]])('keeps a blocking warning and actions visible at %sx%s', (columns, rows) => {
+    size(columns!, rows!);
+    const preview: LaunchPreview = {
+      agentId:'codex', agentLabel:'Codex', profileName:'Профиль', model:'gpt-5', providerName:'Fixture',
+      cwd:p('project','длинный-каталог'.repeat(8)), mode:'independent', scope:'project', envOnly:false,
+      files:[{path:p('home','config.toml'),action:'update'}], envKeys:['API_KEY'],
+      backup:{active:false}, gitExclude:[], warnings:['BLOCKED: shared config file'], conflict:'shared config file', connection:'Via proxy',
+    };
+    for (const showDetails of [false,true]) {
+      const ui = render(<LaunchPreviewScreen preview={preview} showDetails={showDetails} />);
+      const frame = ui.lastFrame()!;
+      expect(frame).toContain('BLOCKED');
+      expect(frame).toContain('Enter/a recovery');
+      expect(frame).toContain('gpt-5');
+      expect(frame.split('\n').length).toBeLessThanOrEqual(rows!);
+      ui.unmount();
+    }
+  });
+
+  it.each(['alpha', 'bravo'])('reveals the complete long identity (%s) through details across resize', async (suffix) => {
+    size(80, 24);
+    const model = 'accounts/fireworks/models/' + 'large-group-'.repeat(8) + 'suffix-' + suffix;
+    const providerName = 'Fixture provider ' + 'long-part-'.repeat(9) + 'provider-tail';
+    const profileName = 'Fixture profile ' + 'long-part-'.repeat(9) + 'profile-tail';
+    const preview: LaunchPreview = {
+      agentId: 'codex', agentLabel: 'Codex CLI', profileName, model, providerName,
+      cwd: p('work', 'project'), mode: 'child', scope: 'project', envOnly: false,
+      files: [
+        { path: p('work', 'project', '.codex', 'config.toml'), action: 'create' },
+        { path: p('home', '.codex', 'config.toml'), action: 'update' },
+        { path: p('home', '.codex', 'default.config.toml'), action: 'create' },
+      ],
+      envKeys: ['FIXTURE_API_KEY'], backup: { active: true, stale: false },
+      gitExclude: [], warnings: ['An active backup already exists; run restore before launching.'],
+    };
+    const ui = render(<LaunchPreviewScreen preview={preview} />);
+    expect(ui.lastFrame()).toContain('Technical details hidden');
+    expect(ui.lastFrame()).not.toContain('suffix-' + suffix);
+    ui.rerender(<LaunchPreviewScreen preview={preview} showDetails />);
+    await wait();
+
+    const readDetails = async (columns: number, rows: number) => {
+      size(columns, rows);
+      await wait();
+      // Resize while the panel is open and possibly scrolled to the end.
+      for (let i = 0; i < 12; i++) {
+        ui.stdin.write('\u001b[5~');
+        await wait();
+      }
+      const frames: string[] = [];
+      for (let i = 0; i < 20; i++) {
+        const frame = ui.lastFrame()!;
+        frames.push(frame);
+        expect(frame.split('\n').length).toBeLessThanOrEqual(rows);
+        expect(frame).toContain('Enter/a recovery');
+        expect(frame).toContain('d details');
+        expect(frame).toContain('BLOCKED');
+        ui.stdin.write('\u001b[6~');
+        await wait();
+      }
+      const details = frames.map(frame => frame.split('Technical details')[1] ?? '').join('\n');
+      // Assert all wrapped fragments, not just the final suffix; each row must
+      // be reachable without losing any characters to the summary ellipsis.
+      for (const identity of [
+        `Model:    ${model}`, `Provider: ${providerName}`, `Profile:  ${profileName}`,
+      ]) {
+        const chars = [...identity];
+        for (let i = 0; i < chars.length; i += columns - 2) {
+          expect(details).toContain(chars.slice(i, i + columns - 2).join(''));
+        }
+      }
+      expect(details).not.toContain('suffix-' + (suffix === 'alpha' ? 'bravo' : 'alpha'));
+      for (const file of preview.files) expect(details).toContain(file.path);
+      expect(details).toContain('FIXTURE_API_KEY');
+    };
+    await readDetails(80, 24);
+    await readDetails(60, 16);
+    await readDetails(80, 24);
+  }, 20_000);
+
   it('keeps the selected row in view across 120×40 → 80×24 → 120×40 resizes', async () => {
     size(120, 40);
     const ui = render(
@@ -102,7 +182,7 @@ describe('responsive TUI', () => {
       gitExclude: [],
       warnings: Array.from({ length: 60 }, (_, i) => `Warning detail ${i}`),
     };
-    const review = render(<LaunchPreviewScreen preview={preview} />);
+    const review = render(<LaunchPreviewScreen preview={preview} showDetails />);
     expect(review.lastFrame()!.split('\n').length).toBeLessThanOrEqual(rows!);
     expect(review.lastFrame()).toContain('Enter launch');
     expect(review.lastFrame()).toContain('scroll');
@@ -147,7 +227,7 @@ describe('responsive TUI', () => {
     expect(visible).toContain('After exit:');
     expect(visible).toContain('PROJECT SCOPE ALSO TOUCHES GLOBAL FILES');
     expect(visible).toContain('Warning: An active backup already exists');
-    expect(visible).toContain('Enter launch');
+    expect(visible).toContain('Enter/a recovery');
     expect(visible).toContain('d details');
     expect(visible).toContain('Technical details');
     expect(visible).toContain('Agent:    Codex CLI');
@@ -160,9 +240,9 @@ describe('responsive TUI', () => {
     expect(collapsed.split('\n').length).toBeLessThanOrEqual(24);
     expect(collapsed).toContain("What's changed:");
     expect(collapsed).toContain('Warning: An active backup already exists');
-    expect(collapsed).toContain('Enter launch');
+    expect(collapsed).toContain('Enter/a recovery');
     expect(collapsed).toContain('Technical details hidden');
-    expect(collapsed).not.toContain('Agent:    Codex CLI');
+    expect(collapsed).toContain('Agent:    Codex CLI');
   });
 
   it('includes the full public change list in technical details when the summary truncates it', () => {
@@ -264,7 +344,7 @@ describe('responsive TUI', () => {
     expect(expanded.split('\n').length).toBeLessThanOrEqual(18);
     expect(expanded).toContain('Warnings (10)');
     expect(expanded).toContain('Warning: Generated config may contain your API key');
-    expect(expanded).toContain('/.claude/settings.json');
+    expect(expanded).toContain('Technical details');
     expect(expanded).toContain('Enter launch');
     expect(expanded).toContain('scroll');
     expect(expanded.split('Warnings (').length - 1).toBe(1);
@@ -279,7 +359,7 @@ describe('responsive TUI', () => {
     expect(collapsed).toContain('press d');
     expect(collapsed).toContain('Technical details hidden');
     expect(collapsed).toContain('Enter launch');
-    expect(collapsed).not.toContain('Agent:    Claude Code');
+    expect(collapsed).toContain('Agent:    Claude Code');
   });
 
   it('keeps the home menu with pinned and recent quick launches within 80×24', async () => {

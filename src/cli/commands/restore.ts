@@ -1,3 +1,4 @@
+import { describeLocalError } from '../../config/errors.js';
 /**
  * CLI command: `agento restore`
  *
@@ -9,9 +10,8 @@
  * what is available without restoring anything.
  */
 import { Command } from 'commander';
-import { readBackup, backupExists, deleteBackup, getBackupPath } from '../../config/store.js';
-import { restoreBackupManifest } from '../../config/backup-restore.js';
-import { withConfigOperation } from '../../config/config-operation.js';
+import { backupExists, getBackupPath } from '../../config/store.js';
+import { restoreBackupForAgent } from '../../config/backup-restore.js';
 import { getAgent, listAgents } from '../../agents/registry.js';
 import { LaunchScopeSchema, type LaunchScope } from '../../config/schema.js';
 
@@ -63,10 +63,6 @@ function resolveAgentRef(ref: string): string | undefined {
 }
 
 async function restoreOne(agentId: string, scope: LaunchScope, cwd: string): Promise<void> {
-  return withConfigOperation(() => restoreOneUnlocked(agentId, scope, cwd));
-}
-
-async function restoreOneUnlocked(agentId: string, scope: LaunchScope, cwd: string): Promise<void> {
   const agent = getAgent(agentId, { dev: true });
   if (!agent) {
     throw new Error(`Unknown agent: ${agentId}. Supported: ${SUPPORTED_AGENT_IDS}`);
@@ -74,12 +70,9 @@ async function restoreOneUnlocked(agentId: string, scope: LaunchScope, cwd: stri
   if (!backupExists(agentId, scope, cwd)) {
     throw new Error(`No backup found for ${agentId} (${scope})`);
   }
-  const backup = await readBackup(agentId, scope, cwd);
-  if (backup === null) {
+  if (!(await restoreBackupForAgent(agent.adapter, scope, cwd))) {
     throw new Error(`Backup is empty for ${agentId} (${scope})`);
   }
-  await restoreBackupManifest(agent.adapter, backup, scope, cwd);
-  await deleteBackup(agentId, scope, cwd);
   console.log(`Restored ${agentId} config (${scope})`);
 }
 
@@ -169,7 +162,7 @@ export function createRestoreCommand(): Command {
         process.exitCode = 0;
         return;
       } catch (err) {
-        console.error('Error:', err instanceof Error ? err.message : String(err));
+        console.error('Error:', describeLocalError(err));
         return process.exit(1);
       }
     });

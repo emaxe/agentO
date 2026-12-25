@@ -421,8 +421,10 @@ export function convertResponsesEventToChatChunks(
   state: ChatStreamState,
 ): Array<Record<string, unknown>> {
   const type = String(event.type ?? '');
+  if (state.finishReason !== null) return [];
 
   if (isFailureEvent(event)) {
+    state.finishReason = 'error';
     return [errorFrame(event)];
   }
 
@@ -443,6 +445,7 @@ export function convertResponsesEventToChatChunks(
     const item = isRecord(event.item) ? event.item : {};
     if (item.type === 'function_call') {
       const outputIndex = typeof event.output_index === 'number' ? event.output_index : 0;
+      if (state.toolCallIndexByOutputIndex.has(outputIndex)) return chunks;
       const index = state.nextToolCallIndex++;
       state.toolCallIndexByOutputIndex.set(outputIndex, index);
       chunks.push(

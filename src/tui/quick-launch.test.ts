@@ -41,6 +41,14 @@ describe('quick launch resolution', () => {
     if (result.ok) expect(result.launch.profileName).toBe('work');
   });
 
+  it('shows the effective Codex assignment rather than generic default', () => {
+    const selected = { ...config, profiles: [{ ...config.profiles[0]!, models: [{providerId, model:'m1'}, {providerId, model:'codex-only'}], modelSettings: {version:1 as const, defaultModel:'m1', codex:{ defaultModel:'codex-only' }} }] };
+    const codex = resolveLaunchReference(selected, {...ref, agentId:'codex'});
+    const generic = resolveLaunchReference(selected, ref);
+    expect(codex.ok && codex.launch.model).toBe('codex-only');
+    expect(generic.ok && generic.launch.model).toBe('m1');
+  });
+
   it('rejects removed profiles and incompatible providers', () => {
     const missing = resolveLaunchReference(config, { ...ref, profileId: 'missing' });
     expect(missing.ok).toBe(false);

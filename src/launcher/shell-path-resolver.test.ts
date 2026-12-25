@@ -242,7 +242,6 @@ describe('ShellPathResolver Windows fallback directories', () => {
     'C:\\Users\\me\\.cargo\\bin',
     'C:\\Users\\me\\scoop\\shims',
     'C:\\Program Files\\nodejs',
-    'C:\\Users\\me\\AppData\\Local\\agy\\bin',
   ];
 
   it('appends every well-known directory that exists', async () => {

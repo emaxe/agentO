@@ -156,7 +156,7 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
       if (mode === 'confirm-delete') {
         const lowerInput = input.toLowerCase();
         if ((key.return || lowerInput === 'y') && deleteTarget) {
-          removeProfile(deleteTarget.id)
+          removeProfile(deleteTarget.id, deleteTarget)
             .then(() => {
               setStatus('Deleted');
               setDeleteTarget(null);
@@ -168,6 +168,7 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
             .catch((err) => setStatus(`Error: ${String(err)}`));
         } else if (key.escape || lowerInput === 'n' || input === 'q') {
           setDeleteTarget(null);
+          reload();
           setMode('list');
         }
         return;
@@ -175,6 +176,7 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
 
       if (mode === 'detail' && detailProfile) {
         if (key.escape || input === 'q') {
+          reload();
           setMode('list');
           return;
         }
@@ -198,7 +200,7 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
             }
           }
           const newModels = detailProfile.models.filter((_, i) => i !== detailModelIndex);
-          updateProfile(detailProfile.id, { models: newModels })
+          updateProfile(detailProfile.id, { models: newModels }, detailProfile)
             .then((updated) => {
               setDetailProfile(updated);
               reload();
@@ -281,24 +283,44 @@ export function Profiles({ onBack, onNavigateToProviders }: ProfilesProps): Reac
         profiles={profiles}
         onSave={async (result) => {
           if (result._deleteProfile) {
-            await removeProfile(detailProfile.id);
+            await removeProfile(detailProfile.id, detailProfile);
             setStatus('Profile deleted');
             reload();
             setMode('list');
             return;
           }
-          const updated = await updateProfile(detailProfile.id, {
-            name: result.name,
-            models: result.models,
-            ...(result.modelSettings ? { modelSettings: result.modelSettings } : {}),
-          });
+          const updated = await updateProfile(
+            detailProfile.id,
+            {
+              name: result.name,
+              models: result.models,
+              ...(result.modelSettings ? { modelSettings: result.modelSettings } : {}),
+            },
+            detailProfile,
+          );
           setDetailProfile(updated);
           setQuery('');
           setSearchOpen(false);
           reload();
           setMode('detail');
         }}
-        onCancel={() => setMode('detail')}
+        onCancel={() => {
+          // Drop the old draft, not the latest version of the underlying record.
+          Promise.all([listProfiles(), listProviders()])
+            .then(([latest, latestProviders]) => {
+              setProfiles(latest);
+              setProviders(latestProviders);
+              const profile = latest.find((p) => p.id === detailProfile.id);
+              setDetailProfile(profile ?? null);
+              setDetailModelIndex(0);
+              setStatus(profile ? '' : 'Profile no longer exists');
+              setMode(profile ? 'detail' : 'list');
+            })
+            .catch((err) => {
+              setStatus('Error: ' + String(err));
+              setMode('list');
+            });
+        }}
         startAddingModel={editStartAddingModel}
       />
     );

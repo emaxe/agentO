@@ -1,13 +1,15 @@
 import type { ExecRequest } from '../launcher/independent.js';
 import { getAgent } from '../agents/registry.js';
 import type { StartTuiOptions } from './start.js';
+import { runPreparedSession, type SpawnOutcome } from '../launcher/session.js';
+import { describeLocalError, diagnosticSecrets } from '../config/errors.js';
 
 /** Spawns the agent and resolves once it exits. Rejects if it could not start. */
 export type SpawnAgent = (
   command: string,
   args: string[],
   env: Record<string, string>,
-) => Promise<number | null>;
+) => Promise<SpawnOutcome>;
 
 /** Renders the TUI and resolves with a launch request, or `null` when the user quits. */
 export type StartTui = (options: StartTuiOptions) => Promise<ExecRequest | null>;
@@ -58,26 +60,18 @@ export async function runTuiLoop(
       warn(`Warning: ${warning}`);
     }
 
-    let cleanupError = '';
-    let missingCommand = false;
-    let exitCode: number | null = null;
-    try {
-      exitCode = await spawnAgent(execReq.command, execReq.args, execReq.env);
-    } catch (err) {
-      // Anything other than a missing binary is unexpected; let it propagate,
-      // but only after the `finally` below has run.
-      if (!isEnoent(err)) throw err;
-      missingCommand = true;
-    } finally {
-      // Restoring the agent config has to happen on every path. Skipping it when
-      // the launch failed left the config patched with its backup still active,
-      // which blocks the next launch with "Active backup already exists" and
-      // needs a manual `agento restore` to clear.
-      try {
-        await execReq.cleanup?.();
-      } catch (err) {
-        cleanupError = String(err);
+    const request = execReq;
+    const session = await runPreparedSession(request, () => spawnAgent(request.command, request.args, request.env));
+    const secrets = diagnosticSecrets(request.env);
+    const cleanupError = session.cleanupError === undefined ? '' : describeLocalError(session.cleanupError, secrets);
+    const startFailed = !session.started;
+    const missingCommand = startFailed && isEnoent(session.error);
+    const exitCode = session.code;
+    if (session.error !== undefined && !missingCommand) {
+      if (session.cleanupError !== undefined) {
+        throw new Error(describeLocalError(session.error, secrets) + (session.started ? `; agent exited (code ${session.code})` : '') + '; cleanup failed: ' + cleanupError);
       }
+      throw new Error(describeLocalError(session.error, secrets));
     }
 
     const label = execReq.agentId
@@ -89,14 +83,12 @@ export async function runTuiLoop(
         ? 'exited (signal)'
         : `exited (code ${exitCode})`;
     const recovery = cleanupError
-      ? `Error: config restoration failed: ${cleanupError}. Open Agents & recovery to retry.`
-      : execReq.native
-        ? missingCommand
-          ? 'No AgentO-managed config was changed.'
-          : 'Native session ended; no AgentO-managed config was changed.'
-        : execReq.cleanup
-          ? 'Config restored.'
-          : 'Config left patched (independent mode).';
+      ? execReq.cleanup || startFailed
+        ? `Error: config restoration failed: ${cleanupError}. Open Agents & recovery to retry.`
+        : `Error: proxy shutdown failed: ${cleanupError}. Config left patched (independent mode).`
+      : execReq.cleanup || (startFailed && execReq.rollback)
+        ? 'Config restored.'
+        : 'Config left patched (independent mode).';
     const result = { agent: `${label} ${outcome}.`, recovery };
     notice(`${result.agent} ${result.recovery}`);
 
@@ -106,11 +98,11 @@ export async function runTuiLoop(
     if (missingCommand) {
       execReq = await startTui({
         ...options,
-        initialScreen: execReq.native ? 'antigravity' : 'launch',
+        initialScreen: 'launch',
         launchError: {
           agentId: execReq.agentId ?? execReq.command,
           profileId: execReq.profileId,
-          error: `Command "${execReq.command}" not found`,
+          error: `Command "${execReq.command}" not found` + (cleanupError ? `; restoration failed: ${cleanupError}. Open recovery.` : ''),
         },
       });
       continue;

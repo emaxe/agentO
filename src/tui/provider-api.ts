@@ -2,6 +2,7 @@ import type { ProviderType } from '../config/schema.js';
 import { stripApiVersionSuffix } from '../config/schema.js';
 import { findNonAsciiApiKeyChar } from '../config/validation.js';
 import { DEFAULT_BASE_URLS } from '../config/defaults.js';
+import { describeProviderFailure, describeNetworkFailure } from '../config/errors.js';
 
 /** Provider types that expose an OpenAI-compatible /v1/models endpoint. */
 const OPENAI_COMPATIBLE_TYPES = new Set<ProviderType>([
@@ -57,30 +58,6 @@ export interface FetchModelsError {
 /** Union result type returned by `fetchProviderModels`. */
 export type FetchModelsOutcome = FetchModelsResult | FetchModelsError;
 
-/** Longest response snippet kept in an error message. */
-const MAX_ERROR_DETAIL = 200;
-
-/** Terminal color/mode sequences that must never reach the TUI. */
-// eslint-disable-next-line no-control-regex -- intentionally strips ANSI escapes from server bodies.
-const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-
-/**
- * Flattens an error body or message into one short line.
- *
- * `fetchProviderModels` results are rendered inside a single Ink row. Raw
- * response text (HTML error pages, stack traces, colored bodies) contains
- * newlines and escapes, which wrap and corrupt the whole TUI frame.
- */
-function summarizeErrorText(text: string, limit = MAX_ERROR_DETAIL): string {
-  const flat = text
-    .replace(ANSI_ESCAPE, '')
-    // eslint-disable-next-line no-control-regex -- raw newlines/tabs from a body must become spaces.
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return flat.length <= limit ? flat : flat.slice(0, limit).trimEnd();
-}
-
 /** True for markup (HTML/XML) bodies, which are never a JSON API answer. */
 function looksLikeMarkup(text: string): boolean {
   return /^\s*</.test(text);
@@ -91,20 +68,13 @@ function htmlInsteadOfJson(status: number): string {
   return `HTTP ${status}: server returned an HTML page instead of JSON — check the Base URL.`;
 }
 
-/** Message for a non-2xx response; its body is the server's own error payload. */
 function describeFailedResponse(status: number, body: string): string {
   if (looksLikeMarkup(body)) return htmlInsteadOfJson(status);
-  const detail = summarizeErrorText(body);
-  return detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
+  return describeProviderFailure(status, body);
 }
-
-/** Message for a 2xx response whose body is not the OpenAI-style model list. */
 function describeNonJsonBody(status: number, body: string): string {
   if (looksLikeMarkup(body)) return htmlInsteadOfJson(status);
-  const detail = summarizeErrorText(body);
-  return detail
-    ? `HTTP ${status}: response is not JSON: ${detail}`
-    : `HTTP ${status}: response is not JSON (empty body).`;
+  return `HTTP ${status}: response is not JSON${body.trim() ? '' : ' (empty body)'} — check Base URL and authentication.`;
 }
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -153,6 +123,8 @@ export async function fetchProviderModels(
     return { ok: false, error: 'Base URL is required to test the API.' };
   }
 
+  if (!apiKey.trim()) return { ok:false,error:'Enter an API key for this endpoint before connecting.' };
+
   // A Cyrillic letter in the key (wrong keyboard layout) cannot be encoded into an
   // HTTP header: undici throws "Cannot convert argument to a ByteString…", which
   // says nothing about the actual mistake. Report it in terms the user can act on.
@@ -180,11 +152,15 @@ export async function fetchProviderModels(
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${apiKey}` },
+      redirect: 'error',
       signal: controller.signal,
     });
 
     if (!res.ok) {
-      return { ok: false, error: describeFailedResponse(res.status, await readBody(res)) };
+      return {
+        ok: false,
+        error: describeFailedResponse(res.status, await readBody(res)),
+      };
     }
 
     const body = await readBody(res);
@@ -219,15 +195,18 @@ export async function fetchProviderModels(
       .filter(Boolean)
       .sort();
 
+    if (
+      apiKey &&
+      models.some((model) => model === apiKey || (apiKey.length >= 8 && model.includes(apiKey)))
+    ) {
+      return { ok: false, error: 'Provider returned credentials instead of model identifiers.' };
+    }
     return { ok: true, models };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return { ok: false, error: timedOut ? 'Request timed out.' : 'Request cancelled.' };
     }
-    const message = err instanceof Error ? err.message : String(err);
-    const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
-    const detail = cause && !message.includes(cause) ? `${message} (${cause})` : message;
-    return { ok: false, error: summarizeErrorText(detail) || 'Request failed.' };
+    return { ok: false, error: describeNetworkFailure(err) };
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', cancel);

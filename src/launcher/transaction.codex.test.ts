@@ -1,21 +1,18 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Profile, Provider } from '../config/schema.js';
+import {
+  assertFixturePath,
+  createIsolatedEnvironment,
+} from '../test-utils/isolated-environment.js';
 
 let homeDir = '';
 let projectDir = '';
 
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return {
-    ...actual,
-    homedir: vi.fn(() => homeDir),
-  };
-});
+let fixture: ReturnType<typeof createIsolatedEnvironment>;
 
 vi.mock('./shell-path-resolver.js', () => ({
   shellPathResolver: {
@@ -42,15 +39,20 @@ const profile: Profile = {
   models: [{ providerId: provider.id, model: 'accounts/fireworks/models/kimi-k2', tier: 'base' }],
 };
 
-function codexPaths(): { global: string; project: string; defaultProfile: string } {
+function codexPaths(codexDir = join(homeDir, '.codex')): {
+  global: string;
+  project: string;
+  defaultProfile: string;
+} {
   return {
-    global: join(homeDir, '.codex', 'config.toml'),
+    global: join(codexDir, 'config.toml'),
     project: join(projectDir, '.codex', 'config.toml'),
-    defaultProfile: join(homeDir, '.codex', 'default.config.toml'),
+    defaultProfile: join(codexDir, 'default.config.toml'),
   };
 }
 
 async function writeToml(path: string, config: Record<string, unknown>): Promise<void> {
+  assertFixturePath(fixture.root, path);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, stringifyToml(config as Parameters<typeof stringifyToml>[0]), 'utf-8');
 }
@@ -59,14 +61,23 @@ async function readToml(path: string): Promise<Record<string, unknown>> {
   return parseToml(await readFile(path, 'utf-8')) as Record<string, unknown>;
 }
 
-async function prepareCodexProject() {
+async function prepareCodexProject(codexDir?: string) {
   const [{ CodexAdapter }, { prepareLaunchTransaction }] = await Promise.all([
     import('../adapters/codex.js'),
     import('./transaction.js'),
   ]);
 
+  const adapter = new CodexAdapter();
+  const paths = codexPaths(codexDir);
+  expect(adapter.configPaths(projectDir)).toEqual({ global: paths.global, project: paths.project });
+  for (const path of Object.values(paths)) assertFixturePath(fixture.root, path);
+  const files = await adapter.snapshotConfigFiles('project', projectDir);
+  expect(files.map((file) => file.path)).toEqual(Object.values(paths));
+  const { getBackupPath } = await import('../config/store.js');
+  assertFixturePath(fixture.root, getBackupPath('codex', 'project', projectDir));
+
   return prepareLaunchTransaction({
-    adapter: new CodexAdapter(),
+    adapter,
     profile,
     providers: [provider],
     scope: 'project',
@@ -77,16 +88,80 @@ async function prepareCodexProject() {
 }
 
 describe('Codex project launch transaction', () => {
-  beforeEach(async () => {
+  beforeEach(() => {
+    fixture = createIsolatedEnvironment();
+    homeDir = fixture.home;
+    projectDir = fixture.project;
     vi.resetModules();
-    homeDir = await mkdtemp(join(tmpdir(), 'agento-codex-home-'));
-    projectDir = await mkdtemp(join(tmpdir(), 'agento-codex-project-'));
-    process.env.HOME = homeDir;
   });
 
-  afterEach(async () => {
-    await rm(homeDir, { recursive: true, force: true });
-    await rm(projectDir, { recursive: true, force: true });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    fixture.dispose();
+  });
+
+  it('keeps the inherited Codex decoy byte-for-byte unchanged and uses fallback in a nested fixture', async () => {
+    const decoy = join(fixture.root, 'inherited-codex');
+    const hermesDecoy = join(fixture.root, 'inherited-hermes');
+    await mkdir(decoy);
+    await mkdir(hermesDecoy);
+    const initial = {
+      'config.toml': 'model = "decoy-original"\n',
+      'default.config.toml': 'model = "decoy-profile"\n',
+      'untouched.txt': 'decoy sentinel\n',
+    };
+    for (const [name, bytes] of Object.entries(initial)) await writeFile(join(decoy, name), bytes);
+    await writeFile(join(hermesDecoy, 'config.yaml'), 'model: decoy\n');
+    vi.stubEnv('CODEX_HOME', decoy);
+    vi.stubEnv('HERMES_HOME', hermesDecoy);
+    const nested = createIsolatedEnvironment();
+    try {
+      homeDir = nested.home;
+      projectDir = nested.project;
+      vi.resetModules();
+      expect(process.env.CODEX_HOME).toBeUndefined();
+      expect(process.env.HERMES_HOME).toBeUndefined();
+      const { cleanup } = await prepareCodexProject();
+      expect(existsSync(codexPaths().global)).toBe(true);
+      expect(existsSync(codexPaths().defaultProfile)).toBe(true);
+      await cleanup();
+      expect(existsSync(codexPaths().global)).toBe(false);
+      expect(existsSync(codexPaths().defaultProfile)).toBe(false);
+      expect(existsSync(codexPaths().project)).toBe(false);
+      expect((await readdir(decoy)).sort()).toEqual(Object.keys(initial).sort());
+      for (const [name, bytes] of Object.entries(initial)) {
+        expect(await readFile(join(decoy, name))).toEqual(Buffer.from(bytes));
+      }
+      expect(await readdir(hermesDecoy)).toEqual(['config.yaml']);
+      expect(await readFile(join(hermesDecoy, 'config.yaml'), 'utf-8')).toBe('model: decoy\n');
+    } finally {
+      nested.dispose();
+    }
+    expect(process.env.CODEX_HOME).toBe(decoy);
+    expect(process.env.HERMES_HOME).toBe(hermesDecoy);
+  });
+
+  it('honors a separate temporary CODEX_HOME override through backup, write and cleanup', async () => {
+    vi.stubEnv('CODEX_HOME', fixture.codexHome);
+    const paths = codexPaths(fixture.codexHome);
+    const original = { theme: 'override' };
+    await writeToml(paths.global, original);
+    const { cleanup } = await prepareCodexProject(fixture.codexHome);
+    const { readBackup, backupExists } = await import('../config/store.js');
+    const backup = await readBackup('codex', 'project', projectDir);
+    expect(backup?.files.map((file) => file.path)).toEqual(Object.values(paths));
+    expect(backup?.files.map((file) => file.hadFile)).toEqual([true, false, false]);
+    expect(await readToml(paths.global)).toHaveProperty('theme', 'override');
+    expect(await readToml(paths.defaultProfile)).toHaveProperty('model', profile.models[0].model);
+    expect(existsSync(codexPaths().global)).toBe(false);
+    await cleanup();
+    expect(await readToml(paths.global)).toEqual(original);
+    expect(existsSync(paths.defaultProfile)).toBe(false);
+    expect(existsSync(paths.project)).toBe(false);
+    expect(backupExists('codex', 'project', projectDir)).toBe(false);
+    expect(existsSync(codexPaths().global)).toBe(false);
   });
 
   it('backs up all three Codex files, writes all, and cleanup restores all', async () => {
@@ -230,7 +305,8 @@ describe('Codex project launch transaction', () => {
     await writeToml(paths.project, originalProject);
     await writeToml(paths.defaultProfile, originalProfile);
 
-    const { writeBackup } = await import('../config/store.js');
+    const { writeBackup, getBackupPath } = await import('../config/store.js');
+    assertFixturePath(fixture.root, getBackupPath('codex', 'project', projectDir));
     await writeBackup('codex', 'project', {
       cwd: projectDir,
       files: [

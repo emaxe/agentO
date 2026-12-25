@@ -1,0 +1,22 @@
+import React from 'react';
+import { expect, it, vi } from 'vitest';
+import { render } from 'ink-testing-library';
+import { CommandPalette, searchCommands } from './CommandPalette.js';
+const pause = () => new Promise(resolve => setTimeout(resolve,35));
+it('filters unicode and does not execute an empty result', async () => {
+  const launch = vi.fn(), close = vi.fn();
+  const actions = [{ id:'one', label:'Launch Работа',execute:launch }];
+  expect(searchCommands(actions,'РАБОТА')).toHaveLength(1);
+  const view = render(<CommandPalette actions={actions} onClose={close} />);
+  await pause();
+  view.stdin.write('missing');
+  await pause();
+  view.stdin.write('\r');
+  await pause();
+  expect(launch).not.toHaveBeenCalled();
+  expect(view.lastFrame()).toContain('No matching commands');
+  view.stdin.write('\u001b');
+  await pause();
+  expect(close).toHaveBeenCalledTimes(1);
+  view.unmount();
+});

@@ -302,7 +302,7 @@ export function Providers({ onBack }: ProvidersProps): React.JSX.Element {
         provider={editTarget}
         providers={providers}
         onSubmit={(data) => {
-          return updateProvider(editTarget.id, data)
+          return updateProvider(editTarget.id, data, editTarget)
             .then(() => {
               setStatus('Saved');
               setQuery('');
@@ -315,7 +315,10 @@ export function Providers({ onBack }: ProvidersProps): React.JSX.Element {
               throw err;
             });
         }}
-        onCancel={() => setMode('list')}
+        onCancel={() => {
+          reload();
+          setMode('list');
+        }}
       />
     );
   }

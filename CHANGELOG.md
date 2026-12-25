@@ -5,7 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.16.0] - 2026-12-25
+
+### Added
+
+- Named workspace quick launches: `n` names or renames a pin, `agento run <name>` resolves it in the current workspace, and `agento run --list` lists the names. Names are case-insensitive, workspace-local and bounded by the three-pin cache; a named run still passes the exact fingerprint and transaction gates.
+- Per-workspace launch preference: `f` sets the project default, `x` clears it, and the main menu focuses it on open. Explicit `launch` flags keep priority, and a changed key forces another review.
+- `agento doctor` reports local configuration and agent diagnostics. `--profile`/`--agent` check compatibility without launching, `--json` gives machine-readable output, and `--live` performs up to four bounded upstream requests only after a separate confirmation. Live mode disables proxy retry and replay.
+- Optional session history in the TUI (**h**): off by default, enabled with **e**, cleared with **c** then **y**. It stores up to 50 completed sessions per workspace and 20 workspaces, with time, agent, model, exit code and restore outcome only — never conversation content, API keys or environments.
+- `agento config export` writes one versioned `agento-config` document with no keys and a strict public-field allowlist; custom endpoints are omitted with a warning. `agento config import <file>` previews with `--dry-run`, then asks for a hidden key before one atomic write. Identity or endpoint conflicts and changed files abort the import; omitted local models and roles are retained.
+- Ctrl+K command palette on the TUI home for direct navigation to sections, session history, compatibility diagnostics and every quick launch. Routes stay inside AgentO — Enter never runs an arbitrary shell command.
+- Provider service catalog in guided setup and the Type field's Ctrl+P picker: DeepSeek, DashScope (Singapore, Beijing, Virginia, Hong Kong), Moonshot (International, China), Ollama Cloud and LM Studio with token authentication. The region is chosen before the key, and switching connections clears it.
+- API keys can be supplied without appearing in process arguments: `--api-key-stdin`, `--api-key-env <name>`, or hidden TTY input when adding without a source. `agento provider edit` keeps the current key when no source is given.
+
+### Changed
+
+- `npm run build` now cleans `dist/` before compiling (`prebuild`) and marks the compiled CLI entry point executable (`postbuild`). `tsc` never deletes output whose source was removed and always writes `0644`, so a feature deleted from `src/` stayed runnable from a global `agento` linked with `npm link`, which failed with "permission denied" after a clean rebuild. The Vitest globalSetup runs the same two steps.
+- Launch preparation is transactional: a failure while writing the second file or starting the proxy now rolls back already-written files and stops started proxies under the existing lock, preserving the primary error alongside restore errors.
+- Temporary local proxies no longer block the independent launch path: the CLI and TUI stop the proxy once on exit or error, recover a launch that failed with `ENOENT`, and warn that a patched proxy URL stops working when the agent exits.
+- `config.json` and `ui-state.json` writes re-read the current document inside their file lock and update only the intended entry, so parallel provider/profile edits and concurrent UI state updates no longer overwrite each other.
+- The launch wizard's navigation, selection, preview and recovery state moved into `src/tui/hooks/launch-wizard-reducer.ts`; provider/model/connection views became controlled components with a single aborted-request guard.
+- Launch calculation is unified in `src/launcher/launch-plan.ts`, so CLI `--dry-run`, the TUI wizard and quick launches share compatibility checks, routing and the confirmation digest. Process and signal lifetime is owned by `src/launcher/session.ts`.
+
+### Fixed
+
+- The built-CLI regression test that asserts `ENOENT` rollback no longer inherits the host `PATH`. A real agent installed in e.g. `~/.local/bin` was found by `execvp` after the fixture's broken-shebang script failed, so the test ran the real CLI instead of the fake one.
+- Tests are isolated from the user's home and agent overrides before the first import (`HOME`, `USERPROFILE`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `CODEX_HOME`, `HERMES_HOME`), so a stray run can no longer write to a real config directory.
+
+### Removed
+
+- Native Google Antigravity CLI (`agy`) integration: the `agento agy` command, the TUI launcher and main-menu entry `7`, its read-only `agy models` catalog, the registry-only adapter and manual-only installer, and the generic native-only launch plumbing it was the sole user of. The menu is back to `1–6`; every agent in AgentO is an API-configured harness again. Existing `session-history.json` files keep their valid entries, and unsupported `agy` entries are dropped on read instead of resetting the file. `docs/windows-support/agy-plan.md` was removed.
 
 ## [0.15.0] - 2026-12-20
 
@@ -17,7 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Codex launch model choice: keyboard-only `c` picker on the agent step (default fast path remains Enter), plus `agento launch --model <model>`. The chosen model is applied as a one-off effective profile consistently to compatibility, preview, confirmation fingerprint, metadata, and child/independent launch config; it is not persisted in last launch or pins, and repeats/pins return to the profile default with review when changed.
 - CLI `agento profile add --models-json` accepts explicit model lists and `modelSettings` without colon splitting; legacy `-m provider:model[:tier]` syntax remains supported.
 - Workspace-scoped quick launches on the TUI home: up to 3 pinned agent+profile combinations and recent runs per canonical Git workspace (or canonical cwd outside Git), with `Tab` focus, `Enter` launch through the existing preview/transaction/confirmation gates, `v` always open Launch Preview (even when a matching confirmation exists), and `p` pin/unpin. Cross-workspace/legacy `Launch last (r)` fallback is clearly marked and always requires review in the current cwd; stale/incompatible references cannot launch. `~/.agento/ui-state.json` gains bounded, versioned workspace history/pins and safe metadata, backward compatible with legacy `lastLaunch`/`confirmedLaunch`.
-- Native Google Antigravity CLI (`agy`) route: `agento agy [--model ID] [--list-models]` and main-menu entry **7** launch the native interactive CLI using existing Google sign-in, with no AgentO API profile/key. AgentO preserves env/auth, never reads or writes auth/settings files, passes only documented `--model` (validated against leading `-`/control chars), and leaves settings/permissions native. The TUI offers immediate **Agent default**, manual model ID input, and a background read-only `agy models` list with timeout/closed stdout parsing, friendly `agy login` fallback without account text, and returns to AgentO after exit. Antigravity remains incompatible with ordinary API profiles; installation is manual, and explicit updates use its native updater.
 
 ### Changed
 

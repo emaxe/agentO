@@ -12,6 +12,7 @@ import {
   type AgentInstallStatus,
 } from '../../config/store.js';
 import { restoreBackupForAgent } from '../../config/backup-restore.js';
+import { describeLocalError } from '../../config/errors.js';
 import { RecoveryDetails } from '../components/RecoveryDetails.js';
 import { AgentInstall } from './AgentInstall.js';
 import { AgentAction } from './AgentAction.js';
@@ -30,7 +31,6 @@ interface AgentStatus {
   scope: 'global' | 'project';
   configPath: string;
   modified: boolean;
-  native?: boolean;
 }
 
 interface AgentsProps {
@@ -70,17 +70,6 @@ export function Agents({
     const result: AgentStatus[] = [];
     for (const adapter of adapters) {
       const paths = adapter.configPaths(cwd);
-      if (adapter.nativeOnly) {
-        result.push({
-          adapterId: adapter.id,
-          displayName: adapter.displayName,
-          scope: 'global',
-          configPath: paths.global,
-          modified: false,
-          native: true,
-        });
-        continue;
-      }
       for (const scope of SCOPES) {
         result.push({
           adapterId: adapter.id,
@@ -119,7 +108,6 @@ export function Agents({
 
   const performRestore = useCallback(
     (target: AgentStatus) => {
-      if (target.native) return;
       const adapter = listAdapters({ dev }).find((a) => a.id === target.adapterId);
       if (!adapter) return;
       const restoreCwd = initialTarget?.cwd ?? process.cwd();
@@ -135,7 +123,7 @@ export function Agents({
           setStatus(`Restored ${target.displayName} [${target.scope}]`);
           loadStatuses();
         })
-        .catch((err) => setStatus(`Error: ${String(err)}`))
+        .catch((err) => setStatus(`Error: ${describeLocalError(err)}`))
         .finally(() => setBusy(false));
     },
     [dev, loadStatuses, initialTarget?.cwd],
@@ -363,7 +351,7 @@ export function Agents({
             <Box key={`${s.adapterId}-${s.scope}`} flexDirection="column">
               <Text color={i === selectedIndex ? 'green' : undefined}>
                 {i === selectedIndex ? '▶ ' : '  '}
-                {s.displayName} [{s.native ? 'native' : s.scope}]:{' '}
+                {s.displayName} [{s.scope}]:{' '}
                 <Text color={s.modified ? 'yellow' : 'green'}>
                   {s.modified ? 'modified' : 'original'}
                 </Text>

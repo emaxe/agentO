@@ -30,7 +30,6 @@ const WIN32_FALLBACK_PATHS: ReadonlyArray<readonly [envVar: string, ...segments:
   ['USERPROFILE', '.cargo', 'bin'],
   ['USERPROFILE', 'scoop', 'shims'],
   ['ProgramFiles', 'nodejs'],
-  ['LOCALAPPDATA', 'agy', 'bin'],
 ];
 
 const POSIX_SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';

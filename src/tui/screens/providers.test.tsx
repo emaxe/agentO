@@ -75,6 +75,72 @@ describe('Providers delete confirmation', () => {
     await rm(homeDir, { recursive: true, force: true });
   });
 
+  it('rejects a stale provider form and reloads on cancel before saving again', async () => {
+    const { listProviders, updateProvider } = await import('../../providers/provider-manager.js');
+    const { Providers } = await import('./Providers.js');
+    const ui = render(<Providers onBack={() => {}} />);
+    try {
+      await poll(ui.lastFrame, (f) => f.includes('Acme'), 'provider list loaded');
+      await settle();
+      ui.stdin.write('e');
+      await poll(ui.lastFrame, (f) => f.includes('API Key:'), 'provider form open');
+      const original = (await listProviders())[0]!;
+      await updateProvider(original.id, {
+        apiKey: 'fixture-rotated',
+        baseUrl: 'https://external.invalid/v1',
+      });
+      await settle();
+      ui.stdin.write('X');
+      await settle();
+      for (let i = 0; i < 6; i++) {
+        ui.stdin.write('\t');
+        await settle();
+      }
+      ui.stdin.write('\r');
+      await poll(
+        ui.lastFrame,
+        (f) => f.includes('changed') && f.includes('reopen'),
+        'conflict visible',
+      );
+      expect((await listProviders())[0]).toMatchObject({
+        name: 'Acme',
+        apiKey: 'fixture-rotated',
+        baseUrl: 'https://external.invalid/v1',
+      });
+      await settle();
+      ui.stdin.write('\u001b');
+      await poll(ui.lastFrame, (f) => f.includes('Discard changes'), 'discard confirmation');
+      await settle();
+      ui.stdin.write('\u001b[B');
+      await settle();
+      ui.stdin.write('\r');
+      await poll(ui.lastFrame, (f) => f.includes('external.invalid'), 'refreshed provider list');
+      await settle();
+      ui.stdin.write('e');
+      await poll(
+        ui.lastFrame,
+        (f) => f.includes('external.invalid') && f.includes('API Key:'),
+        'fresh form',
+      );
+      await settle();
+      ui.stdin.write('X');
+      await settle();
+      for (let i = 0; i < 6; i++) {
+        ui.stdin.write('\t');
+        await settle();
+      }
+      ui.stdin.write('\r');
+      await poll(ui.lastFrame, (f) => f.includes('Saved'), 'fresh save');
+      expect((await listProviders())[0]).toMatchObject({
+        name: expect.stringContaining('X'),
+        apiKey: 'fixture-rotated',
+        baseUrl: 'https://external.invalid/v1',
+      });
+    } finally {
+      ui.unmount();
+    }
+  }, 15000);
+
   it('filters the provider list with /', async () => {
     await setupProvider('Zeta');
     const { Providers } = await import('./Providers.js');
@@ -190,6 +256,60 @@ describe('Profiles delete confirmation', () => {
     vi.restoreAllMocks();
     await rm(homeDir, { recursive: true, force: true });
   });
+
+  it('rejects an editor save after an external model replacement', async () => {
+    const { listProviders, updateProvider } = await import('../../providers/provider-manager.js');
+    const { listProfiles, updateProfile } = await import('../../profiles/profile-manager.js');
+    const provider = (await listProviders())[0]!;
+    await updateProvider(provider.id, {
+      models: [...provider.models, { ...provider.models[0]!, name: 'm2' }],
+    });
+    const { Profiles } = await import('./Profiles.js');
+    const ui = render(<Profiles onBack={() => {}} />);
+    try {
+      await poll(ui.lastFrame, (f) => f.includes('defaults'), 'profiles loaded');
+      await settle();
+      ui.stdin.write('\r');
+      await poll(ui.lastFrame, (f) => f.includes('m1'), 'detail');
+      await settle();
+      ui.stdin.write('e');
+      await poll(ui.lastFrame, (f) => f.includes('Edit Profile'), 'editor');
+      const snapshot = (await listProfiles())[0]!;
+      const updated = await updateProfile(snapshot.id, {
+        models: [{ providerId: provider.id, model: 'm2' }],
+        modelSettings: { version: 1, defaultModel: 'm2' },
+      });
+      await settle();
+      ui.stdin.write('X');
+      await settle();
+      ui.stdin.write('\t');
+      await settle();
+      ui.stdin.write('s');
+      await settle();
+      ui.stdin.write('s');
+      await poll(
+        ui.lastFrame,
+        (f) => f.includes('changed') && f.includes('reopen'),
+        'conflict visible',
+      );
+      expect(await listProfiles()).toEqual([updated]);
+      await settle();
+      ui.stdin.write('\u001b');
+      await poll(ui.lastFrame, (f) => f.includes('Discard changes'), 'discard stale draft');
+      await settle();
+      ui.stdin.write('\u001b[B');
+      await settle();
+      ui.stdin.write('\r');
+      await poll(
+        ui.lastFrame,
+        (f) => f.includes('m2') && !f.includes('Edit Profile'),
+        'reloaded detail',
+      );
+      expect(await listProfiles()).toEqual([updated]);
+    } finally {
+      ui.unmount();
+    }
+  }, 10000);
 
   it('filters the profile list with /', async () => {
     const { addProfile } = await import('../../profiles/profile-manager.js');

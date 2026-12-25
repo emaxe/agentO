@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useReducer, type SetStateAction } from 'react';
 import type { Key } from 'ink';
 import {
   readConfig,
@@ -9,7 +9,8 @@ import {
 import { restoreBackupForAgent } from '../../config/backup-restore.js';
 import { listAgents } from '../../agents/registry.js';
 import { canRunProfile, describeIncompatibility } from '../../agents/compatibility.js';
-import { launchFingerprint } from '../launch-confirmation.js';
+import { LaunchReviewChangedError } from '../../launcher/launch-plan.js';
+import { ConfigConflictError, describeLocalError, localErrorAction } from '../../config/errors.js';
 import { updateProfile } from '../../profiles/profile-manager.js';
 import {
   getWorkspaceEntry,
@@ -17,7 +18,6 @@ import {
   writeLastLaunch,
   type ConfirmedLaunch,
   type LastLaunch,
-  type LaunchMetadata,
 } from '../../config/ui-state.js';
 import { canonicalWorkspace } from '../../config/workspace.js';
 import { resolveLaunchReference, type ResolvedLaunch } from '../quick-launch.js';
@@ -28,7 +28,7 @@ import {
 } from '../preview-summary.js';
 import { prepareChild } from '../../launcher/child.js';
 import { launchIndependent } from '../../launcher/independent.js';
-import { describeLaunch, type LaunchPreview } from '../../launcher/preview.js';
+import { describeLaunchReview, type LaunchPreview } from '../../launcher/preview.js';
 import type {
   AgentId,
   LaunchMode,
@@ -42,7 +42,7 @@ import type { InstallCheckResult } from '../../installers/base.js';
 import type { ExecRequest } from '../../launcher/independent.js';
 import { applyLaunchModel, getCodexModel } from '../../config/profile-models.js';
 
-type Step = 'profile' | 'agent' | 'preview' | 'install' | 'edit-profile' | 'recovery' | 'launching';
+import { wizardNavigation, initialNavigation, type Step, type RecoveryTarget, type ReviewData } from './launch-wizard-reducer.js';
 
 interface LaunchWizardProps {
   initialProfileId?: string;
@@ -134,9 +134,11 @@ export function isBackupConflictError(message: string): boolean {
 
 /** Preserve the backup owner's scope/directory when a shared-file conflict opens recovery. */
 export function recoveryTargetForError(
-  message: string,
+  error: unknown,
   fallback: { agentId?: string; scope: LaunchScope; cwd?: string },
 ) {
+  if (error instanceof ConfigConflictError) return error.conflict.target;
+  const message = error instanceof Error ? error.message : String(error);
   const owner = /agento restore -a ([a-z-]+) -s (global|project)/.exec(message);
   const directory = /" in (.+) before launching again\. Backup:/.exec(message)?.[1];
   return owner
@@ -159,35 +161,49 @@ export function useLaunchWizard({
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [showReasons, setShowReasons] = useState(false);
-  const [recoveryTarget, setRecoveryTarget] = useState<{
-    agentId?: string;
-    scope: LaunchScope;
-    cwd?: string;
-  }>();
+  const errorConflictRef = useRef<ConfigConflictError>();
+  const [navigation, dispatch] = useReducer(wizardNavigation, initialNavigation);
+  const { step, profileId, agentId, recoveryTarget, error, installAgentId, mode: launchMode,
+    scope: launchScope, model: selectedCodexModel, details: showDetails, review } = navigation;
+  const preview = review?.preview ?? null;
+  const previewComparison = review?.comparison;
+  const codexModelPickerOpen = navigation.picker.open;
+  const codexModelCursor = navigation.picker.cursor;
+  const reviewGeneration = useRef(0);
+  const setStep = useCallback((step: Step) => { reviewGeneration.current++; dispatch({ type: 'step', step }); }, []);
+  const setSelectedProfileId = useCallback((id?: string) => { reviewGeneration.current++; dispatch({ type: 'profile', id }); }, []);
+  const setSelectedAgentId = useCallback((id?: string) => { reviewGeneration.current++; dispatch({ type: 'agent', id }); }, []);
+  const setRecoveryTarget = useCallback((target?: RecoveryTarget) => dispatch({ type: 'recovery', target }), []);
+  const setError = useCallback((message: string) => dispatch({ type: 'error', message }), []);
+  const setLaunchMode = useCallback((update: SetStateAction<LaunchMode>) => { reviewGeneration.current++; dispatch({ type: 'mode', update }); }, []);
+  const setLaunchScope = useCallback((update: SetStateAction<LaunchScope>) => { reviewGeneration.current++; dispatch({ type: 'scope', update }); }, []);
+  const setShowDetails = useCallback((update: SetStateAction<boolean>) => dispatch({ type: 'details', update }), []);
+  const setInstallAgentId = useCallback((id: AgentId | null) => dispatch({ type: 'install', id }), []);
+  const setCodexModelPickerOpen = useCallback((open: boolean) => dispatch({ type: 'picker-open', open }), []);
+  const setCodexModelCursor = useCallback((update: SetStateAction<number>) => dispatch({ type: 'picker-cursor', update }), []);
+  const setSelectedCodexModel = useCallback((model?: string) => { reviewGeneration.current++; dispatch({ type: 'model', model }); }, []);
   const confirmedFingerprint = useRef<string>();
   const previousConfirmedRef = useRef<ConfirmedLaunch>();
-  const previewMetadataRef = useRef<LaunchMetadata>();
-  const previewFingerprintRef = useRef<string>();
+  // Immediate handoff to doLaunch before React commits the review frame.
+  const reviewRef = useRef<ReviewData>();
+  const publishReview = useCallback((value?: ReviewData) => {
+    reviewRef.current = value;
+    dispatch({ type: 'review', review: value });
+  }, []);
   const reviewRequiredRef = useRef(Boolean(forceReview));
   const repeatPending = useRef(Boolean(repeatLast || initialLaunch));
   const launchingRef = useRef(false);
   const requestPending = useRef(false);
-  const [step, setStep] = useState<Step>('profile');
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [selectedProfile, setSelectedProfile] = useState(0);
-  const [selectedAgent, setSelectedAgent] = useState(0);
   const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
   const [installStatuses, setInstallStatuses] = useState<Record<string, AgentInstallStatus>>(
     () => ({
       ...agentStatusCache,
     }),
   );
   const installStatusesRef = useRef(installStatuses);
-  const selectedAgentIdRef = useRef<string | null>(null);
-  const [installAgentId, setInstallAgentId] = useState<AgentId | null>(null);
   const [statusChecking, setStatusChecking] = useState(false);
   const [checkProgress, setCheckProgress] = useState<
     Record<string, 'pending' | 'checking' | 'done'>
@@ -200,14 +216,6 @@ export function useLaunchWizard({
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
   const lastWrittenStatusesRef = useRef(installStatuses);
   const [errorChoice, setErrorChoice] = useState(0);
-  const [preview, setPreview] = useState<LaunchPreview | null>(null);
-  const [previewComparison, setPreviewComparison] = useState<PreviewComparison>();
-  const [showDetails, setShowDetails] = useState(true);
-  const [codexModelPickerOpen, setCodexModelPickerOpen] = useState(false);
-  const [codexModelCursor, setCodexModelCursor] = useState(0);
-  const [selectedCodexModel, setSelectedCodexModel] = useState<string | undefined>();
-  const [launchMode, setLaunchMode] = useState<LaunchMode>('child');
-  const [launchScope, setLaunchScope] = useState<LaunchScope>('project');
 
   const toggleMode = useCallback(
     () => setLaunchMode((m) => (m === 'child' ? 'independent' : 'child')),
@@ -227,7 +235,9 @@ export function useLaunchWizard({
       ),
     [profiles, providers, query],
   );
+  const selectedProfile = profileId === undefined ? 0 : profiles.findIndex(item => item.id === profileId);
   const currentProfile = profiles[selectedProfile];
+  const setSelectedProfile = (index: number) => setSelectedProfileId(profiles[index]?.id);
   useEffect(() => {
     if (
       query &&
@@ -239,17 +249,11 @@ export function useLaunchWizard({
   }, [query, filteredProfiles, currentProfile, profiles]);
   const allAgents = useMemo(() => listAgents({ dev }), [dev]);
   const compatibleAgents = useMemo(
-    () =>
-      currentProfile ? getCompatibleAgents(allAgents, currentProfile, providers) : allAgents,
+    () => (currentProfile ? getCompatibleAgents(allAgents, currentProfile, providers) : allAgents),
     [allAgents, currentProfile, providers],
   );
-  useEffect(() => {
-    setSelectedCodexModel(undefined);
-    setCodexModelPickerOpen(false);
-  }, [currentProfile?.id]);
   const validSelectedCodexModel =
-    selectedCodexModel &&
-    currentProfile?.models.some((model) => model.model === selectedCodexModel)
+    selectedCodexModel && currentProfile?.models.some((model) => model.model === selectedCodexModel)
       ? selectedCodexModel
       : undefined;
   useEffect(() => {
@@ -275,12 +279,16 @@ export function useLaunchWizard({
     () => sortAgentsByInstall(compatibleAgents, orderStatusesRef.current),
     [compatibleAgents, orderKey],
   );
+  const selectedAgent = agentId === undefined ? 0 : visibleAgents.findIndex(item => item.id === agentId);
+  const setSelectedAgent = (index: number) => setSelectedAgentId(visibleAgents[index]?.id);
   const selectedAgentId = visibleAgents[selectedAgent]?.id;
   const effectiveCurrentProfile = useMemo(() => {
     if (!currentProfile) return undefined;
     return effectiveLaunchProfile(currentProfile, selectedAgentId ?? '', validSelectedCodexModel);
   }, [currentProfile, selectedAgentId, validSelectedCodexModel]);
-  const profileCodexDefaultModel = currentProfile ? getCodexModel(currentProfile)?.model : undefined;
+  const profileCodexDefaultModel = currentProfile
+    ? getCodexModel(currentProfile)?.model
+    : undefined;
   const visibleAgentIds = new Set(visibleAgents.map((agent) => agent.id));
   const hiddenAgents = currentProfile
     ? allAgents
@@ -294,13 +302,10 @@ export function useLaunchWizard({
         }))
     : [];
 
-  const setStatuses = useCallback(
-    (next: Record<string, AgentInstallStatus>) => {
-      installStatusesRef.current = next;
-      if (mountedRef.current) setInstallStatuses(next);
-    },
-    [],
-  );
+  const setStatuses = useCallback((next: Record<string, AgentInstallStatus>) => {
+    installStatusesRef.current = next;
+    if (mountedRef.current) setInstallStatuses(next);
+  }, []);
 
   const updateStatus = useCallback(
     (id: string, status: AgentInstallStatus) => {
@@ -420,7 +425,7 @@ export function useLaunchWizard({
     [runAgentCheck],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     const controller = new AbortController();
     probeAbortRef.current = controller;
@@ -433,6 +438,7 @@ export function useLaunchWizard({
   useEffect(() => {
     Promise.all([readConfig(), readUiState()])
       .then(([config, ui]) => {
+        if (!mountedRef.current) return;
         const workspace = canonicalWorkspace(process.cwd());
         const workspaceEntry = getWorkspaceEntry(ui, workspace);
         const previous = workspaceEntry?.confirmed ?? ui.confirmedLaunch;
@@ -479,7 +485,7 @@ export function useLaunchWizard({
           const profileIndex = config.profiles.findIndex(
             (profile) => profile.id === initialLaunch?.profileId,
           );
-          setSelectedProfile(profileIndex >= 0 ? profileIndex : 0);
+          setSelectedProfileId(config.profiles[profileIndex >= 0 ? profileIndex : 0]?.id);
           setLaunchMode(initialLaunch?.mode ?? config.settings.defaultLaunchMode);
           setLaunchScope(initialLaunch?.scope ?? config.settings.defaultConfigScope);
           setError(`Launch unavailable: ${unavailableReason}`);
@@ -492,7 +498,7 @@ export function useLaunchWizard({
           : (initialProfileId ?? lastForPreselect?.profile.id);
         const profileIndex = config.profiles.findIndex((profile) => profile.id === wantedId);
         const selectedProfileObj = profileIndex >= 0 ? config.profiles[profileIndex] : undefined;
-        setSelectedProfile(profileIndex >= 0 ? profileIndex : 0);
+        setSelectedProfileId(config.profiles[profileIndex >= 0 ? profileIndex : 0]?.id);
         setLaunchMode(
           explicitTarget?.ref.mode ??
             lastForPreselect?.ref.mode ??
@@ -505,7 +511,7 @@ export function useLaunchWizard({
         );
 
         if (explicitTarget) {
-          selectedAgentIdRef.current = explicitTarget.agent.id;
+          setSelectedAgentId(explicitTarget.agent.id);
           repeatPending.current = true;
           setStep('agent');
           return;
@@ -523,7 +529,7 @@ export function useLaunchWizard({
             lastForPreselect?.agent.id &&
             compatible.some((agent) => agent.id === lastForPreselect.agent.id)
           ) {
-            selectedAgentIdRef.current = lastForPreselect.agent.id;
+            setSelectedAgentId(lastForPreselect.agent.id);
           }
         }
         if ((repeatLast || initialProfileId) && selectedProfileObj) {
@@ -531,7 +537,7 @@ export function useLaunchWizard({
           setStep('agent');
         }
       })
-      .catch((err) => setError(String(err)));
+      .catch((err) => setError(describeLocalError(err, providers.map(provider => provider.apiKey))));
     readAgentStatusCache()
       .then((cache) => {
         const current = installStatusesRef.current;
@@ -559,7 +565,7 @@ export function useLaunchWizard({
     if (idx >= 0) setSelectedProfile(idx);
     updateStatus(launchError.agentId, { installed: false });
     lastCheckResultsRef.current.set(launchError.agentId, { installed: false, reason: 'not-found' });
-    selectedAgentIdRef.current = launchError.agentId;
+    setSelectedAgentId(launchError.agentId);
     setError(launchError.error || `Agent ${launchError.agentId} not installed`);
     setStep('agent');
   }, [profiles, launchError, updateStatus]);
@@ -568,10 +574,10 @@ export function useLaunchWizard({
     if (step !== 'agent') return;
 
     const agents = listAgents({ dev });
-    if (!selectedAgentIdRef.current) {
+    if (!agentId) {
       // Entering the step by another path (launch error): anchor on the row the
       // user is looking at, then keep that agent selected across re-sorting.
-      selectedAgentIdRef.current = visibleAgents[selectedAgent]?.id ?? null;
+      setSelectedAgentId(visibleAgents[selectedAgent]?.id ?? undefined);
     }
 
     if (backgroundStartedRef.current) return;
@@ -590,24 +596,20 @@ export function useLaunchWizard({
     for (const agent of agents) void runAgentCheck(agent);
   }, [step, dev, runAgentCheck]);
 
-  // Keep the cursor on the same agent when reopening the list.
-  // The index is only a view into `visibleAgents`; the id is the source of truth.
+  // The ID is the selection, not a numeric position. An invalidated ID cannot
+  // silently start the adjacent row; reset only for a fresh deliberate selection.
   useEffect(() => {
     if (step !== 'agent' && step !== 'preview') return;
-    const id = selectedAgentIdRef.current;
-    if (!id) {
-      selectedAgentIdRef.current = visibleAgents[0]?.id ?? null;
-      if (selectedAgent !== 0) setSelectedAgent(0);
-      return;
+    if (!agentId) { setSelectedAgentId(visibleAgents[0]?.id); return; }
+    if (selectedAgent < 0) {
+      repeatPending.current = false;
+      reviewRequiredRef.current = true;
+      publishReview(undefined);
+      setSelectedAgentId(undefined);
+      setStatus('Selected agent is no longer available; choose an agent again.');
+      setStep('agent');
     }
-    const index = visibleAgents.findIndex((agent) => agent.id === id);
-    if (index < 0) {
-      selectedAgentIdRef.current = visibleAgents[0]?.id ?? null;
-      if (selectedAgent !== 0) setSelectedAgent(0);
-      return;
-    }
-    if (index !== selectedAgent) setSelectedAgent(index);
-  }, [step, visibleAgents, selectedAgent]);
+  }, [step, visibleAgents, agentId, selectedAgent, publishReview, setSelectedAgentId, setStep]);
 
   useEffect(() => {
     if (step !== 'preview') return;
@@ -616,8 +618,8 @@ export function useLaunchWizard({
     if (!profile || !agentEntry) return;
 
     let cancelled = false;
-    setPreview(null);
-    setPreviewComparison(undefined);
+    const generation = ++reviewGeneration.current;
+    publishReview(undefined);
     setError('');
     const options = {
       adapter: agentEntry.adapter,
@@ -628,25 +630,15 @@ export function useLaunchWizard({
       scope: launchScope,
       cwd: process.cwd(),
     };
-    describeLaunch(options)
-      .then((result) => {
-        if (cancelled) return;
-        const fingerprint = launchFingerprint(options, result, settings?.mergeAgentConfigs ?? true);
-        const metadata = buildLaunchMetadata(
-          options,
-          result,
-          settings?.mergeAgentConfigs ?? true,
-        );
-        previewMetadataRef.current = metadata;
-        previewFingerprintRef.current = fingerprint;
-        setPreview(result);
-        setPreviewComparison(
-          compareLaunchPreview({ fingerprint, metadata }, previousConfirmedRef.current),
-        );
+    describeLaunchReview(options, settings?.mergeAgentConfigs ?? true)
+      .then(({ preview: result, fingerprint }) => {
+        if (cancelled || !mountedRef.current || generation !== reviewGeneration.current) return;
+        const metadata = buildLaunchMetadata(options, result, settings?.mergeAgentConfigs ?? true);
+        publishReview({ preview: result, fingerprint, metadata, comparison: compareLaunchPreview({ fingerprint, metadata }, previousConfirmedRef.current) });
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(String(err));
+        if (cancelled || !mountedRef.current || generation !== reviewGeneration.current) return;
+        setError(describeLocalError(err, providers.map(provider => provider.apiKey)));
         setStep('agent');
       });
 
@@ -670,7 +662,6 @@ export function useLaunchWizard({
     if (agentStatusCache) {
       Object.assign(agentStatusCache, installStatuses);
     }
-
   }, [installStatuses, agentStatusCache]);
 
   const doLaunch = useCallback(() => {
@@ -685,12 +676,20 @@ export function useLaunchWizard({
       return;
     }
 
+    const confirmedReview = reviewRef.current;
+    if (!confirmedReview || confirmedReview.metadata.profileId !== profile.id || confirmedReview.metadata.agentId !== agentEntry.id || confirmedReview.metadata.scope !== launchScope || confirmedReview.metadata.mode !== launchMode) {
+      setStep('agent');
+      setStatus('Launch selection changed. Review before launching.');
+      return;
+    }
+
     if (lastCheckResultsRef.current.get(agentEntry.id)?.reason === 'not-found') {
       setInstallAgentId(agentEntry.id);
       setStep('install');
       return;
     }
 
+    errorConflictRef.current = undefined;
     launchingRef.current = true;
     setStep('launching');
     setError('');
@@ -702,8 +701,9 @@ export function useLaunchWizard({
 
     const cwd = process.cwd();
     const rememberLaunch = async () => {
-      const metadata = previewMetadataRef.current;
+      const metadata = confirmedReview.metadata;
       const matchingMetadata =
+        !(agentEntry.id === 'codex' && validSelectedCodexModel) &&
         metadata &&
         metadata.profileId === profile.id &&
         metadata.agentId === agentEntry.id &&
@@ -714,7 +714,7 @@ export function useLaunchWizard({
           : undefined;
       await writeLastLaunch(
         { profileId: profile.id, agentId: agentEntry.id, mode, scope },
-        confirmedFingerprint.current ?? previewFingerprintRef.current,
+        confirmedReview.fingerprint,
         { cwd, ...(matchingMetadata ? { metadata: matchingMetadata } : {}) },
       ).catch(() => {});
     };
@@ -726,29 +726,55 @@ export function useLaunchWizard({
       scope,
       command: agentEntry.command,
       args: agentEntry.args,
-      cwd: process.cwd(),
+      cwd,
+      confirmation: { fingerprint: confirmedReview.fingerprint, mode, ...(agentEntry.id === 'codex' && validSelectedCodexModel ? { modelOverride: validSelectedCodexModel } : {}) },
+    };
+    const launchFailed = async (err: unknown) => {
+      launchingRef.current = false;
+      if (!mountedRef.current) return;
+      if (err instanceof LaunchReviewChangedError) {
+        reviewRequiredRef.current = true;
+        confirmedFingerprint.current = undefined;
+        publishReview(undefined);
+        try {
+          const config = await readConfig();
+          const index = config.profiles.findIndex(item => item.id === profile.id);
+          setProfiles(config.profiles);
+          setProviders(config.providers);
+          setSettings(config.settings);
+          setSelectedProfileId(config.profiles[Math.max(0, index)]?.id);
+          publishReview(undefined);
+          setShowDetails(false);
+          setStatus(err.message);
+          setSelectedAgentId(agentEntry.id);
+          const current = config.profiles[index];
+          const valid = current && canRunProfile(agentEntry.adapter, current, config.providers);
+          setStep(valid ? 'preview' : 'profile');
+          if (!valid) setError(err.message);
+        } catch (reloadError) {
+          setError(describeLocalError(reloadError, providers.map(provider => provider.apiKey)));
+        }
+        return;
+      }
+      if (err instanceof ConfigConflictError) errorConflictRef.current = err;
+      const action = localErrorAction(err);
+      setError(describeLocalError(err, providers.map(provider => provider.apiKey)) + (action ? ' ' + action : ''));
     };
 
     if (mode === 'child') {
       prepareChild(launchOptions)
         .then(async ({ execReq, cleanup }) => {
-          await rememberLaunch();
-          onExec?.({ ...execReq, relaunch: true, cleanup });
+          if (!mountedRef.current || !onExec) { await cleanup(); return; }
+          onExec?.({ ...execReq, relaunch: true, cleanup, rememberLaunch });
         })
-        .catch((err) => {
-          launchingRef.current = false;
-          setError(String(err));
-        });
+        .catch(launchFailed);
     } else {
       launchIndependent(launchOptions)
         .then(async (execReq) => {
-          await rememberLaunch();
-          onExec?.(execReq);
+          if (!mountedRef.current || !onExec) { await execReq.rollback?.(); return; }
+          onExec?.({ ...execReq, rememberLaunch });
         })
-        .catch((err) => {
-          launchingRef.current = false;
-          setError(String(err));
-        });
+        .catch(launchFailed);
     }
   }, [
     visibleAgents,
@@ -761,6 +787,7 @@ export function useLaunchWizard({
     launchScope,
     onExec,
     effectiveCurrentProfile,
+    validSelectedCodexModel,
   ]);
 
   const requestLaunch = useCallback(async () => {
@@ -776,6 +803,7 @@ export function useLaunchWizard({
       // Validate only the highlighted agent (joining an in-flight background
       // check when there is one). Other agents keep checking in the background.
       const installed = await validateAgentForAction(agent);
+      if (!mountedRef.current) return;
       if (!installed) {
         setInstallAgentId(agent.id);
         setStep('install');
@@ -792,27 +820,23 @@ export function useLaunchWizard({
         scope: launchScope,
         cwd: process.cwd(),
       };
-      const result = await describeLaunch(options);
-      const fingerprint = launchFingerprint(options, result, settings.mergeAgentConfigs);
+      const { preview: result, fingerprint } = await describeLaunchReview(options, settings.mergeAgentConfigs);
+      if (!mountedRef.current) return;
       const metadata = buildLaunchMetadata(options, result, settings.mergeAgentConfigs);
-      previewMetadataRef.current = metadata;
-      previewFingerprintRef.current = fingerprint;
-      setPreview(result);
-      setPreviewComparison(
-        compareLaunchPreview({ fingerprint, metadata }, previousConfirmedRef.current),
-      );
+      publishReview({ preview: result, fingerprint, metadata, comparison: compareLaunchPreview({ fingerprint, metadata }, previousConfirmedRef.current) });
       if (
         !reviewRequiredRef.current &&
         fingerprint === confirmedFingerprint.current &&
-        !result.backup.active
+        !result.backup.active && !result.conflict
       )
         doLaunch();
       else {
         setError('');
+        setShowDetails(false);
         setStep('preview');
       }
     } catch (err) {
-      setError(String(err));
+      setError(describeLocalError(err, providers.map(provider => provider.apiKey)));
       setStep('launching');
     } finally {
       requestPending.current = false;
@@ -839,27 +863,14 @@ export function useLaunchWizard({
     setStatus(`Checking ${agent.label}...`);
     try {
       const installed = await validateAgentForAction(agent);
+      if (!mountedRef.current) return;
       if (!installed) {
         setInstallAgentId(agent.id);
         setStep('install');
         return;
       }
-      const options = {
-        adapter: agent.adapter,
-        agentLabel: agent.label,
-        profile,
-        providers,
-        mode: launchMode,
-        scope: launchScope,
-        cwd: process.cwd(),
-      };
-      const fingerprint = launchFingerprint(options, preview, settings.mergeAgentConfigs);
-      previewFingerprintRef.current = fingerprint;
-      previewMetadataRef.current = buildLaunchMetadata(
-        options,
-        preview,
-        settings.mergeAgentConfigs,
-      );
+      const fingerprint = reviewRef.current?.fingerprint;
+      if (!fingerprint || reviewRef.current?.preview !== preview) { setStep('agent'); return; }
       confirmedFingerprint.current = fingerprint;
       doLaunch();
     } finally {
@@ -882,7 +893,7 @@ export function useLaunchWizard({
     if (
       repeatPending.current &&
       step === 'agent' &&
-      visibleAgents[selectedAgent]?.id === selectedAgentIdRef.current
+      visibleAgents[selectedAgent]?.id === agentId
     )
       void requestLaunch();
   }, [step, visibleAgents, selectedAgent, requestLaunch]);
@@ -905,9 +916,10 @@ export function useLaunchWizard({
       })
       .catch((err) => {
         launchingRef.current = false;
-        setError(String(err));
+        errorConflictRef.current = err instanceof ConfigConflictError ? err : undefined;
+        setError(describeLocalError(err, providers.map(provider => provider.apiKey)));
       });
-  }, [visibleAgents, selectedAgent, settings, launchScope, doLaunch]);
+  }, [visibleAgents, selectedAgent, settings, launchScope, doLaunch, providers]);
 
   const handleKey = useCallback(
     (input: string, key: Key) => {
@@ -920,7 +932,7 @@ export function useLaunchWizard({
         }
         if (input === 'a') {
           setRecoveryTarget(
-            recoveryTargetForError(error, {
+            recoveryTargetForError(errorConflictRef.current ?? error, {
               agentId: visibleAgents[selectedAgent]?.id,
               scope: launchScope,
               cwd: process.cwd(),
@@ -930,7 +942,7 @@ export function useLaunchWizard({
           setStep('recovery');
           return;
         }
-        const canOverwrite = isBackupConflictError(error) && !error.includes('shared config file');
+        const canOverwrite = isBackupConflictError(error) && !error.includes('shared config file') && !errorConflictRef.current?.conflict.ownerLive;
         if (key.escape || input === 'q' || input === 'b') {
           setError('');
           setStep('agent');
@@ -960,6 +972,8 @@ export function useLaunchWizard({
       }
 
       if (step === 'launching' && !error) return;
+      if (step === 'profile' && settings === null) { if (key.escape) onBack(); return; }
+      if (key.ctrl || (key.meta && !key.escape)) return;
 
       if (step === 'agent' && codexModelPickerOpen && currentProfile) {
         const models = currentProfile.models;
@@ -990,7 +1004,15 @@ export function useLaunchWizard({
 
       if (step === 'preview') {
         if (key.escape || input === 'q' || input === 'b') {
+          publishReview(undefined);
           setStep('agent');
+          return;
+        }
+        if (preview && (preview.conflict || (preview.backup.active && !preview.backup.stale)) && (key.return || input === 'a')) {
+          setRecoveryTarget(preview.recoveryTarget ?? recoveryTargetForError(preview.conflict ?? '', {
+            agentId: visibleAgents[selectedAgent]?.id, scope: launchScope, cwd: process.cwd(),
+          }));
+          setStep('recovery');
           return;
         }
         if (input === 'd') {
@@ -1054,8 +1076,9 @@ export function useLaunchWizard({
       }
 
       if (step === 'agent' && input === 'v') {
-        setPreview(null);
+        publishReview(undefined);
         setError('');
+        setShowDetails(false);
         setStep('preview');
         return;
       }
@@ -1085,6 +1108,7 @@ export function useLaunchWizard({
           setQuery((value) => value + input);
           return;
         }
+        if (!key.upArrow && !key.downArrow) return;
       }
       if (step === 'profile' && input === '/') {
         setSearchOpen(true);
@@ -1148,7 +1172,6 @@ export function useLaunchWizard({
           return;
         }
         setSelectedAgent(next);
-        selectedAgentIdRef.current = visibleAgents[next]?.id ?? null;
       };
 
       if (key.upArrow) {
@@ -1166,12 +1189,11 @@ export function useLaunchWizard({
         } else {
           // Entering the agent step: keep the last-launched agent selected when
           // it is still offered, otherwise start at the first row.
-          const preferred = selectedAgentIdRef.current;
+          const preferred = agentId;
           const preferredIndex = preferred
             ? visibleAgents.findIndex((agent) => agent.id === preferred)
             : -1;
           const next = preferredIndex >= 0 ? preferredIndex : 0;
-          selectedAgentIdRef.current = visibleAgents[next]?.id ?? null;
           setSelectedAgent(next);
           setStep('agent');
         }
@@ -1211,13 +1233,16 @@ export function useLaunchWizard({
     ],
   );
 
-  const completeInstall = useCallback((checked: InstallCheckResult) => {
-    if (!installAgentId) return;
-    updateStatus(installAgentId, checked);
-    lastCheckResultsRef.current.set(installAgentId, checked);
-    setInstallAgentId(null);
-    setStep('agent');
-  }, [installAgentId, updateStatus]);
+  const completeInstall = useCallback(
+    (checked: InstallCheckResult) => {
+      if (!installAgentId) return;
+      updateStatus(installAgentId, checked);
+      lastCheckResultsRef.current.set(installAgentId, checked);
+      setInstallAgentId(null);
+      setStep('agent');
+    },
+    [installAgentId, updateStatus],
+  );
 
   const cancelInstall = useCallback(() => {
     setInstallAgentId(null);
@@ -1264,7 +1289,23 @@ export function useLaunchWizard({
       },
       returnToAgent: () => {
         setError('');
-        setStep('agent');
+        if (step !== 'edit-profile') {
+          setStep('agent');
+          return;
+        }
+        const profileId = currentProfile?.id;
+        void readConfig()
+          .then((config) => {
+            const index = config.profiles.findIndex((p) => p.id === profileId);
+            setProfiles(config.profiles);
+            setProviders(config.providers);
+            setSelectedProfileId(config.profiles[Math.max(0, index)]?.id);
+            setStep(index < 0 ? 'profile' : 'agent');
+          })
+          .catch((err) => {
+            setError('Could not reload configuration: ' + describeLocalError(err, providers.map(provider => provider.apiKey)));
+            setStep('profile');
+          });
       },
       saveProfile: async (data: {
         name: string;
@@ -1274,7 +1315,7 @@ export function useLaunchWizard({
       }) => {
         if (!currentProfile) return;
         if (data._deleteProfile) throw new Error('Return to Profiles to delete this profile.');
-        const updated = await updateProfile(currentProfile.id, data);
+        const updated = await updateProfile(currentProfile.id, data, currentProfile);
         setProfiles((items) => items.map((p) => (p.id === updated.id ? updated : p)));
         setStep('agent');
       },
@@ -1292,7 +1333,7 @@ export function useLaunchWizard({
         step === 'launching' &&
         error !== '' &&
         isBackupConflictError(error) &&
-        !error.includes('shared config file'),
+        !error.includes('shared config file') && !errorConflictRef.current?.conflict.ownerLive && Boolean(visibleAgents[selectedAgent]),
     },
   };
 }

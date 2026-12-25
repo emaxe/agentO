@@ -6,6 +6,8 @@ import {
   getOutboundAgent,
   normalizeProxyUpstream,
   stopServer,
+  readRequestBody,
+  isJsonRequest,
 } from './proxy-utils.js';
 
 export interface ProxyOptions {
@@ -35,18 +37,7 @@ function scrubBody(value: unknown, denyList: Set<string>): unknown {
   return result;
 }
 
-function isJsonRequest(req: http.IncomingMessage): boolean {
-  const ct = req.headers['content-type'] ?? '';
-  return typeof ct === 'string' && ct.includes('application/json');
-}
 
-async function readBody(req: http.IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks);
-}
 
 export async function startAnthropicScrubberProxy(options: ProxyOptions): Promise<ProxyServer> {
   const denyList = new Set(options.denyList ?? DEFAULT_DENYLIST);
@@ -70,7 +61,7 @@ export async function startAnthropicScrubberProxy(options: ProxyOptions): Promis
       const shouldScrub = req.method === 'POST' && isJsonRequest(req);
 
       if (shouldScrub) {
-        const raw = await readBody(req);
+        const raw = await readRequestBody(req);
         if (raw.length > 0) {
           try {
             const parsed = JSON.parse(raw.toString('utf-8'));
@@ -84,6 +75,7 @@ export async function startAnthropicScrubberProxy(options: ProxyOptions): Promis
 
       const headers = buildProxyHeaders(req.headers, body?.length);
 
+      if (res.destroyed || res.writableEnded) return;
       const proxyReq = upstreamModule.request(
         targetUrl,
         {
@@ -103,6 +95,7 @@ export async function startAnthropicScrubberProxy(options: ProxyOptions): Promis
         },
       );
 
+      res.once('close', () => { if (!res.writableEnded) proxyReq.destroy(); });
       proxyReq.setTimeout(timeoutMs, () => {
         proxyReq.destroy(new Error('upstream timeout'));
       });

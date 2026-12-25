@@ -10,6 +10,9 @@ docs/*
 !docs/superpowers/**
 !docs/windows-support/
 !docs/windows-support/**
+# README screenshots (1-bit GIFs rendered from a demo profile)
+!docs/images/
+!docs/images/**
 docs/windows-support/runs/
 .worktrees/
 .claude/

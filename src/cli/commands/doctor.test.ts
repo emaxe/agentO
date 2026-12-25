@@ -32,7 +32,7 @@ const savedExitCode = process.exitCode;
 beforeEach(() => {
   vi.resetAllMocks();
   vi.spyOn(console, 'log').mockImplementation(() => {});
-  mocks.readConfig.mockResolvedValue({ providers: [{ apiKey: 'secret-key' }], profiles: [{}] });
+  mocks.readConfig.mockResolvedValue({ providers: [{ id: 'p', name: 'Fixture', apiKey: 'secret-key', models: [{ name: 'gpt-5' }] }], profiles: [{ models: [{ providerId: 'p', model: 'gpt-5' }] }] });
   mocks.readUiState.mockResolvedValue({});
   mocks.backupExists.mockReturnValue(false);
   mocks.listAgents.mockReturnValue([{ id: 'claude-code' }, { id: 'qwen' }]);
@@ -71,6 +71,15 @@ describe('agento doctor', () => {
     expect(result.uiStatePath).toBe(p(result.configDir, 'ui-state.json'));
     expect(JSON.stringify(result)).not.toContain('secret-key');
     expect(process.exitCode).toBe(0);
+  });
+
+  it('warns on stderr without changing JSON stdout or exposing credentials', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.readConfig.mockResolvedValue({ providers: [{ id: 'p', name: 'Fixture', apiKey: 'secret-key', models: [{ name: 'gpt-5' }] }], profiles: [{ models: [{ providerId: 'p', model: 'gppt-55' }] }] });
+    expect((await report()).configOk).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Did you mean "gpt-5"?'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-key');
+    expect(console.log).toHaveBeenCalledTimes(1);
   });
 
   it('returns diagnostics and exit code 1 for a corrupt config', async () => {

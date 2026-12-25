@@ -6,6 +6,9 @@
  */
 
 import https from 'node:https';
+import process from 'node:process';
+import { Buffer } from 'node:buffer';
+import console from 'node:console';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
 const API_KEY  = process.env.OPENAI_API_KEY ?? 'YOUR_API_KEY_HERE';

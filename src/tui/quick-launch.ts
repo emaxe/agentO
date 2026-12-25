@@ -1,20 +1,22 @@
 import { describeIncompatibility } from '../agents/compatibility.js';
 import { getAgent, type AgentRegistryEntry } from '../agents/registry.js';
 import type { AgentOConfig, Profile } from '../config/schema.js';
-import { getDefaultProfileModel } from '../config/profile-models.js';
+import { resolveBaseModel } from '../adapters/resolve-base-model.js';
 import {
   getWorkspaceEntry,
+  type NamedPin,
   type LastLaunch,
   type UiState,
 } from '../config/ui-state.js';
 
 export interface ResolvedLaunch {
-  ref: LastLaunch;
+  ref: NamedPin;
   profile: Profile;
   agent: AgentRegistryEntry;
   profileName: string;
   agentLabel: string;
   model?: string;
+  providerName?: string;
   pinned?: boolean;
 }
 
@@ -26,7 +28,7 @@ const MAX_RECENT_DISPLAY = 3;
 
 export function resolveLaunchReference(
   config: AgentOConfig,
-  ref: LastLaunch,
+  ref: NamedPin,
   dev?: boolean,
 ): LaunchResolution {
   const profile = config.profiles.find((candidate) => candidate.id === ref.profileId);
@@ -39,7 +41,9 @@ export function resolveLaunchReference(
   }
   const incompatible = describeIncompatibility(agent.adapter, profile, config.providers);
   if (incompatible) return { ok: false, reason: incompatible };
-  const model = getDefaultProfileModel(profile)?.model;
+  const selected = agent.adapter.resolveModel?.(profile, config.providers) ?? resolveBaseModel(profile, config.providers);
+  const model = selected.model.model;
+  const providerName = selected.provider.name;
   return {
     ok: true,
     launch: {
@@ -49,6 +53,7 @@ export function resolveLaunchReference(
       profileName: profile.name,
       agentLabel: agent.label,
       ...(model ? { model } : {}),
+      ...(providerName ? { providerName } : {}),
     },
   };
 }
@@ -62,6 +67,9 @@ export interface QuickLaunchView {
   repeat?: { launch: ResolvedLaunch; needsReview: boolean };
   last?: ResolvedLaunch;
   lastNeedsReview: boolean;
+  invalidReferences?: number;
+  preferred?: ResolvedLaunch;
+  invalidPreference?: boolean;
 }
 
 function combinationKey(ref: LastLaunch): string {
@@ -87,6 +95,7 @@ export function buildQuickLaunchView(
   dev?: boolean,
 ): QuickLaunchView {
   const entry = getWorkspaceEntry(ui, workspace);
+  const preferred = entry?.preferred ? resolveLaunchReference(config, entry.preferred, dev) : undefined;
   const pinned: ResolvedLaunch[] = [];
   const pinnedCombos = new Set<string>();
   for (const ref of entry?.pins ?? []) {
@@ -130,8 +139,11 @@ export function buildQuickLaunchView(
       : undefined;
   const last = workspaceLast ?? fallbackLast;
 
+  const invalidReferences = [...(entry?.pins ?? []), ...(entry?.recent ?? []), ...(ui.lastLaunch ? [ui.lastLaunch] : [])].filter(ref => !resolveLaunchReference(config, ref, dev).ok).length;
   return {
     workspace,
+    ...(preferred?.ok ? { preferred: preferred.launch } : preferred ? { invalidPreference: true } : {}),
+    ...(invalidReferences ? { invalidReferences } : {}),
     pinned,
     recent,
     ...(workspaceLast ? { workspaceLast } : {}),

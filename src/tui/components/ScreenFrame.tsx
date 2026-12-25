@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Text } from 'ink';
+import { ActionHints } from './ActionHints.js';
 import { StatusLine } from './StatusLine.js';
 
 export function ScreenFrame({
@@ -25,7 +26,7 @@ export function ScreenFrame({
         {children}
       </Box>
       <StatusLine message={status} />
-      <Text dimColor>{actions}</Text>
+      <ActionHints>{actions}</ActionHints>
     </Box>
   );
 }

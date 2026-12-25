@@ -1,6 +1,7 @@
 vi.mock('../config/config-operation.js', () => ({
   withConfigOperation: async (operation: () => Promise<unknown>) => operation(),
   assertConfigFilesAvailable: vi.fn().mockResolvedValue(undefined),
+  findConfigConflict: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { EventEmitter } from 'node:events';
@@ -13,14 +14,21 @@ vi.mock('../platform/spawn.js', () => ({
   spawnCommand: vi.fn(),
 }));
 
-vi.mock('../config/store.js', () => ({
-  writeBackup: vi.fn(),
-  readBackup: vi.fn(),
-  backupExists: vi.fn(() => false),
-  deleteBackup: vi.fn().mockResolvedValue(undefined),
-  inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
-  readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
-}));
+vi.mock('../config/store.js', () => {
+  const readBackup = vi.fn();
+  return {
+    writeBackup: vi.fn(),
+    readBackup,
+    readBackupEntry: async (...args: unknown[]) => {
+      const manifest = await readBackup(...args);
+      return manifest ? { manifest, path: '/fixture/selected.bak.json' } : null;
+    },
+    backupExists: vi.fn(() => false),
+    deleteBackup: vi.fn().mockResolvedValue(undefined),
+    inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
+    readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
+  };
+});
 
 vi.mock('./shell-path-resolver.js', () => ({
   shellPathResolver: {
@@ -98,7 +106,7 @@ describe('prepareChild', () => {
   beforeEach(() => {
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     vi.clearAllMocks();
-    mockWriteBackup.mockResolvedValue(undefined);
+    mockWriteBackup.mockResolvedValue('session-1');
     mockReadBackup.mockResolvedValue(null);
     mockUnlink.mockResolvedValue(undefined);
     mockSpawn.mockReset();
@@ -373,6 +381,31 @@ describe('prepareChild', () => {
     consoleError.mockRestore();
   });
 
+  it.each([
+    ['ENOENT', 127],
+    ['ERR_INVALID_ARG_VALUE', 1],
+  ])('rolls back when spawn throws synchronously (%s)', async (code, expected) => {
+    const adapter = makeAdapter(null);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockSpawn.mockImplementationOnce(() => {
+      throw Object.assign(new Error('spawn failed'), { code });
+    });
+
+    try {
+      await expect(launchChild({
+        adapter,
+        profile: testProfile,
+        providers: [testProvider],
+        scope: 'global',
+        command: 'claude',
+      })).resolves.toBe(expected);
+      expect(mockReadBackup).toHaveBeenCalledTimes(1);
+      expect(consoleError).toHaveBeenCalledWith('Failed to launch claude:', 'spawn failed');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('reports a signal-killed agent as 128 + signal instead of success', async () => {
     const adapter = makeAdapter(null);
     const child = makeFakeChildProcess();
@@ -530,7 +563,7 @@ describe('launchChild signal handling', () => {
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.clearAllMocks();
-    mockWriteBackup.mockResolvedValue(undefined);
+    mockWriteBackup.mockResolvedValue('session-1');
     mockReadBackup.mockResolvedValue(null);
     mockUnlink.mockResolvedValue(undefined);
     mockSpawn.mockReset();

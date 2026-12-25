@@ -56,7 +56,8 @@ describe('App first-run and last-launch wiring', () => {
     await poll(lastFrame, (f) => f.includes('Provider service'), 'setup service selection');
     await settle();
     stdin.write('\r');
-    await poll(lastFrame, (f) => f.includes('Add Provider'), 'connection form');
+    const form = await poll(lastFrame, (f) => f.includes('1/3 · Connect') && f.includes('▶ API key:'), 'connection form');
+    expect(form).toContain('Tab Advanced');
   });
 
   it('shows the last launch recorded in the UI cache', async () => {

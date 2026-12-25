@@ -725,8 +725,9 @@ describe('convertStreamChunk', () => {
       },
       state,
     );
-    expect(e2[0].type).toBe('content_block_stop');
-    expect(e2[1].type).toBe('content_block_start');
+    expect(e2).toEqual([]); // second tool is buffered until the first block closes
+    const final = convertStreamChunk({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }, state);
+    expect(final.slice(0, 3).map(event => event.type)).toEqual(['content_block_stop', 'content_block_start', 'content_block_stop']);
   });
 
   it('returns empty events for null chunk', () => {
@@ -886,5 +887,41 @@ describe('isReasoningEffortValueUnsupportedError', () => {
         error: { message: "Unsupported parameter: 'temperature' is not supported" },
       }),
     ).toBe(false);
+  });
+});
+
+describe('parallel streaming tool calls', () => {
+  it('keeps complete arguments for both calls and emits no delta after its block has stopped', () => {
+    const state = createStreamState('parallel', 'gpt-4');
+    const large = '🌍'.repeat(8192);
+    const chunk = (tool_calls: unknown[], finish_reason: string | null = null) => ({
+      choices: [{ delta: { tool_calls }, finish_reason }],
+    });
+    const events = [
+      chunk([
+        { index: 0, id: 'a', function: { name: 'alpha', arguments: '{"value":"' } },
+        { index: 1, id: 'b', function: { name: 'beta', arguments: '{"other":' } },
+      ]),
+      chunk([{ index: 1, function: { arguments: '7}' } }, { index: 0, function: { arguments: large } }]),
+      chunk([{ index: 0, function: { arguments: '"}' } }]),
+      chunk([], 'tool_calls'),
+      chunk([], 'tool_calls'), // duplicate terminal frame must not duplicate message_stop
+    ].flatMap(c => convertStreamChunk(c, state));
+    const opened = new Set<number>(), closed = new Set<number>();
+    const args = new Map<number, string>();
+    for (const event of events) {
+      const index = event.index as number;
+      if (event.type === 'content_block_start') { expect(opened.has(index)).toBe(false); opened.add(index); }
+      if (event.type === 'content_block_delta') {
+        expect(opened.has(index)).toBe(true); expect(closed.has(index)).toBe(false);
+        const delta = event.delta as { partial_json: string };
+        args.set(index, (args.get(index) ?? '') + delta.partial_json);
+      }
+      if (event.type === 'content_block_stop') { expect(closed.has(index)).toBe(false); closed.add(index); }
+    }
+    expect(opened.size).toBe(2); expect(closed.size).toBe(2);
+    expect(JSON.parse(args.get(0)!)).toEqual({ value: large });
+    expect(JSON.parse(args.get(1)!)).toEqual({ other: 7 });
+    expect(events.filter(event => event.type === 'message_stop')).toHaveLength(1);
   });
 });

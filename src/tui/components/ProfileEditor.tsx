@@ -14,6 +14,7 @@ import type {
   Provider,
 } from '../../config/schema.js';
 import { capabilityMarker } from '../../config/schema.js';
+import { modelCatalogWarnings } from '../../config/model-catalog.js';
 import { validateProfile } from '../../config/validation.js';
 import {
   CLAUDE_MODEL_ROLES,
@@ -980,6 +981,7 @@ export function ProfileEditor({
           showCursor={focus === 'name'}
         />
       </Box>
+      <Text bold wrap="truncate-end">Default: {defaultModel ?? '(none)'} · edit in Assignments</Text>
       <Box flexDirection="column" marginTop={1}>
         <Text dimColor wrap="truncate-end">
           Models ({editModels.length}) — ↑↓ select | a add | r replace | l label | d remove |
@@ -1029,8 +1031,8 @@ export function ProfileEditor({
       <Box flexDirection="column" marginTop={1}>
         <Text dimColor>
           Assignments — {compact && focus !== 'assignments'
-            ? 'Tab to edit default, Claude roles and Codex start'
-            : `${focus === 'assignments' ? '↑↓ select | Enter edit | ' : ''}default, Claude roles, Codex start`}
+            ? 'Tab to edit default and agent-specific assignments'
+            : `${focus === 'assignments' ? '↑↓ select | Enter edit | ' : ''}default / Claude roles / Codex start`}
         </Text>
         {visibleAssignmentRows.map((row, rel) => {
           const index = visibleAssignmentStart + rel;
@@ -1043,6 +1045,7 @@ export function ProfileEditor({
           );
         })}
       </Box>
+      {modelCatalogWarnings(editModels, providers).slice(0, 1).map(warning => <Text key={warning} color="yellow" wrap="truncate-end">Warning: {warning}</Text>)}
       <Box marginTop={1}>
         <Text color="cyan" bold={focus === 'save'}>
           {focus === 'save' ? '▶ ' : '  '}[S] Save Profile

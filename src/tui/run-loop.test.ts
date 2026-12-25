@@ -184,6 +184,23 @@ describe('runTuiLoop', () => {
     );
   });
 
+  it('stops independent resources without rolling back a started process', async () => {
+    const req = request({ cleanup: undefined, stopProxy: vi.fn(), rollback: vi.fn() });
+    await runTuiLoop({ startTui: scriptedTui(req), spawnAgent: vi.fn().mockResolvedValue(7) });
+    expect(req.stopProxy).toHaveBeenCalledOnce();
+    expect(req.rollback).not.toHaveBeenCalled();
+  });
+
+  it('rolls back independent preparation after ENOENT', async () => {
+    const req = request({ cleanup: undefined, stopProxy: vi.fn(), rollback: vi.fn() });
+    await runTuiLoop({
+      startTui: scriptedTui(req),
+      spawnAgent: vi.fn().mockRejectedValue(enoent()),
+    });
+    expect(req.rollback).toHaveBeenCalledOnce();
+    expect(req.stopProxy).not.toHaveBeenCalled();
+  });
+
   it('tolerates a request with no cleanup hook', async () => {
     const spawnAgent = vi.fn().mockResolvedValue(0);
     await expect(
@@ -234,60 +251,5 @@ describe('runTuiLoop', () => {
         },
       }),
     );
-  });
-
-  it('returns to the AgentO main menu after a native Antigravity session exits', async () => {
-    const req = request({
-      command: 'agy',
-      args: ['--model', 'gemini-4-neon-high'],
-      env: { HOME: '/home/u' },
-      agentId: 'agy',
-      profileId: undefined,
-      native: true,
-      relaunch: true,
-      cleanup: undefined,
-    });
-    const startTui = scriptedTui(req, null);
-    const spawnAgent = vi.fn().mockResolvedValue(0);
-    const notice = vi.fn();
-
-    await runTuiLoop({ startTui, spawnAgent, notice });
-
-    expect(spawnAgent).toHaveBeenCalledWith('agy', ['--model', 'gemini-4-neon-high'], {
-      HOME: '/home/u',
-    });
-    expect(startTui).toHaveBeenNthCalledWith(2, {
-      initialScreen: 'main',
-      outcome: {
-        agent: 'Antigravity CLI exited (code 0).',
-        recovery: 'Native session ended; no AgentO-managed config was changed.',
-      },
-    });
-    expect(notice).toHaveBeenCalledWith(
-      'Antigravity CLI exited (code 0). Native session ended; no AgentO-managed config was changed.',
-    );
-  });
-
-  it('reopens the native Antigravity route when agy is missing', async () => {
-    const req = request({
-      command: 'agy',
-      args: [],
-      agentId: 'agy',
-      profileId: undefined,
-      native: true,
-      relaunch: true,
-      cleanup: undefined,
-    });
-    const startTui = scriptedTui(req, null);
-    await runTuiLoop({ startTui, spawnAgent: vi.fn().mockRejectedValue(enoent()) });
-
-    expect(startTui).toHaveBeenNthCalledWith(2, {
-      initialScreen: 'antigravity',
-      launchError: {
-        agentId: 'agy',
-        profileId: undefined,
-        error: 'Command "agy" not found',
-      },
-    });
   });
 });

@@ -41,7 +41,7 @@ export function findNonAsciiApiKeyChar(apiKey: string): { index: number; char: s
  * @param selfId - When updating, pass the existing provider's id to skip self-name check.
  * @throws Error with a descriptive message on first violation.
  */
-export function validateProvider(
+export function validateProviderConnection(
   data: ProviderInput,
   existingProviders: Provider[],
   selfId?: string,
@@ -100,6 +100,10 @@ export function validateProvider(
     throw new Error(`Provider name "${data.name}" is already in use.`);
   }
 
+}
+
+export function validateProvider(data: ProviderInput, existingProviders: Provider[], selfId?: string): void {
+  validateProviderConnection(data, existingProviders, selfId);
   // models must be non-empty
   if (!data.models || data.models.length === 0) {
     throw new Error('Provider must have at least one model.');
@@ -117,7 +121,7 @@ export function validateProvider(
 export function validateProfile(
   data: ProfileInput,
   existingProfiles: Profile[],
-  existingProviders: Provider[],
+  existingProviders: Array<Pick<Provider,'id'|'name'>>,
   selfId?: string,
 ): void {
   if (!data.name || !data.name.trim()) {

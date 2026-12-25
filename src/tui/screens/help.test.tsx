@@ -35,8 +35,7 @@ describe('MainMenu help', () => {
     await settle();
     expect(lastFrame()).toContain('AgentO — main menu');
     expect(lastFrame()).toContain('open the selected quick launch in preview');
-    expect(lastFrame()).toContain('1-7');
-    expect(lastFrame()).toContain('Antigravity CLI');
+    expect(lastFrame()).toContain('1-6');
     expect(onSelect).not.toHaveBeenCalled();
 
     stdin.write('\u001B');

@@ -51,6 +51,5 @@
 ### Куда писать
 
 - Claude: `docs/windows-support/claude-plan.md`
-- Antigravity: `docs/windows-support/agy-plan.md`
 
 Каталог уже создан. Не трогай чужие файлы в `docs/windows-support/`. По завершении выведи в stdout одну строку: `PLAN_DONE <путь> <число строк>`.

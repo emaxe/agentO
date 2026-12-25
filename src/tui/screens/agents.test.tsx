@@ -46,11 +46,14 @@ async function waitForFrame(
   lastFrame: () => string | undefined,
   needle: string,
   timeoutMs = 2000,
+  allowWrap = false,
 ): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const frame = lastFrame() ?? '';
-    if (frame.includes(needle)) return frame;
+    // Ink wraps long absolute paths when TMPDIR is deeply nested.
+    const searchable = allowWrap ? frame.replace(/[ \t]*\r?\n[ \t]*/g, '') : frame;
+    if (searchable.includes(needle)) return frame;
     if (Date.now() > deadline) {
       throw new Error(`Frame never contained "${needle}". Last frame:\n${frame}`);
     }
@@ -161,7 +164,7 @@ describe('Agents screen restore', () => {
     await new Promise((r) => setTimeout(r, 100));
     ui.stdin.write('r');
     await waitForFrame(ui.lastFrame, 'Restore OpenCode [project]?');
-    const details = await waitForFrame(ui.lastFrame, configPath);
+    const details = await waitForFrame(ui.lastFrame, configPath, 2000, true);
     expect(details).toContain('owner status unknown');
     await new Promise((r) => setTimeout(r, 100));
     ui.stdin.write('y');
@@ -170,4 +173,38 @@ describe('Agents screen restore', () => {
     expect(backupExists('opencode', 'project', projectDir)).toBe(false);
     ui.unmount();
   });
+  it('reports the live foreign owner without success or a partial restore from the Agents screen', async () => {
+    const { writeBackup, getBackupPath } = await import('../../config/store.js');
+    const foreign = join(homeDir, 'foreign project');
+    const paths = codexPaths();
+    await writeToml(paths.project, { model: 'current-first' });
+    await writeToml(paths.global, { model: 'live-foreign' });
+    await writeBackup('codex', 'project', { cwd: projectDir, files: [
+      { path: paths.project, format: 'toml', hadFile: true, content: { model: 'old-first' } },
+      { path: paths.global, format: 'toml', hadFile: false, content: null },
+    ] });
+    await writeBackup('codex', 'project', { cwd: foreign, pid: process.ppid, files: [
+      { path: paths.global, format: 'toml', hadFile: false, content: null },
+    ] });
+    const files = [paths.project, paths.global, getBackupPath('codex', 'project', projectDir),
+      getBackupPath('codex', 'project', foreign)];
+    const before = await Promise.all(files.map(file => readFile(file)));
+    const { Agents } = await import('./Agents.js');
+    const ui = render(<Agents dev initialTarget={{ agentId: 'codex', scope: 'project', cwd: projectDir }} onBack={() => {}} />);
+    try {
+      await waitForFrame(ui.lastFrame, '▶ Codex CLI [project]');
+      await new Promise(r => setTimeout(r, 100));
+      ui.stdin.write('r');
+      await waitForFrame(ui.lastFrame, 'Restore Codex CLI [project]?');
+      await new Promise(r => setTimeout(r, 100));
+      ui.stdin.write('y');
+      const frame = await waitForFrame(ui.lastFrame, 'still running', 3000);
+      expect(frame).not.toContain('Restored Codex');
+      expect(frame.replace(/\s+/g, ' ')).toContain('Stop the agent');
+      expect(await Promise.all(files.map(file => readFile(file)))).toEqual(before);
+    } finally {
+      ui.unmount();
+    }
+  });
+
 });

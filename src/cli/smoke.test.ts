@@ -1,15 +1,14 @@
-// Requires: npm run build
+// Vitest globalSetup builds the CLI before collecting this suite.
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 
 const CLI = join(process.cwd(), 'dist/bin/agento.js');
 
-describe.skipIf(!existsSync(CLI))('CLI smoke (dist)', () => {
+describe('CLI smoke (dist)', () => {
   it('--version outputs package version', () => {
     const result = spawnSync('node', [CLI, '--version'], { encoding: 'utf-8' });
     expect(result.status).toBe(0);
@@ -79,7 +78,7 @@ describe.skipIf(!existsSync(CLI))('CLI smoke (dist)', () => {
 
       const result = spawnSync(process.execPath, [CLI, 'provider', 'list', '--json'], {
         encoding: 'utf-8',
-        env: { ...process.env, HOME: home },
+        env: { ...process.env, HOME: home, USERPROFILE: home },
         maxBuffer: 16 * 1024 * 1024,
       });
 

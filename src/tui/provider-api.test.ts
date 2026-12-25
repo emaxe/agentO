@@ -108,6 +108,7 @@ describe('fetchProviderModels', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('https://api.example.com/v1/models', {
       headers: { Authorization: 'Bearer sk-secret' },
+      redirect:'error',
       signal: expect.any(AbortSignal),
     });
     expect(result).toEqual({ ok: true, models: ['alpha', 'mid', 'zeta'] });
@@ -137,7 +138,7 @@ describe('fetchProviderModels', () => {
     });
   });
 
-  it('surfaces an HTTP error with a truncated body', async () => {
+  it('classifies HTTP errors without exposing the response body', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -149,7 +150,8 @@ describe('fetchProviderModels', () => {
 
     const result = await fetchProviderModels('https://api.example.com/v1', 'bad');
     expect(result.ok).toBe(false);
-    expect((result as { error: string }).error).toMatch(/^HTTP 401: x{200}$/);
+    expect((result as { error: string }).error).toContain('HTTP 401: Invalid API key');
+    expect((result as { error: string }).error).not.toContain('xxxxx');
   });
 
   it('reports a network failure instead of throwing', async () => {
@@ -238,7 +240,7 @@ describe('fetchProviderModels', () => {
     };
 
     expect(error.ok).toBe(false);
-    expect(error.error).toBe('HTTP 200: response is not JSON: unauthorized please retry');
+    expect(error.error).toBe('HTTP 200: response is not JSON — check Base URL and authentication.');
   });
 
   it('rejects a JSON body that is not an object', async () => {
@@ -287,7 +289,7 @@ describe('fetchProviderModels', () => {
       error: string;
     };
 
-    expect(error.error).toBe('HTTP 401: Invalid API key');
+    expect(error.error).toBe('HTTP 401: Invalid API key — edit the provider credentials and retry.');
   });
 
   it('adds the underlying cause to a network failure', async () => {
@@ -303,5 +305,19 @@ describe('fetchProviderModels', () => {
 
     expect(error.error).toContain('fetch failed');
     expect(error.error).toContain('ECONNREFUSED');
+  });
+});
+
+describe('provider diagnostics do not leak untrusted text', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([401,402,429,500,400])('safe HTTP %s response without body, header or query markers', async status => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok:false, status, text:async () => JSON.stringify({error:{message:'BODY_MARKER', authorization:'HEADER_MARKER', url:'https://u:URL_MARKER@example.test?token=QUERY_MARKER', api_key:'KEY_MARKER'}}),
+    });
+    vi.stubGlobal('fetch',fetchMock);
+    const result = await fetchProviderModels('https://example.test/v1','KEY_MARKER');
+    expect(result.ok).toBe(false);
+    for (const marker of ['BODY_MARKER','HEADER_MARKER','URL_MARKER','QUERY_MARKER','KEY_MARKER']) expect(JSON.stringify(result)).not.toContain(marker);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });

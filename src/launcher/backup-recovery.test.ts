@@ -161,6 +161,19 @@ describe('stale backup recovery', () => {
     expect(writes).toEqual([ORIGINAL, PATCHED]);
   });
 
+  it('does not restore an own stale backup under a foreign reservation', async () => {
+    const { adapter, configPath, writes } = await leaveCrashedSession(DEAD_PID);
+    const { writeBackup, backupExists } = await import('../config/store.js');
+    await writeBackup('foreign-agent', 'project', { cwd: join(testDir, 'other project'), pid: process.pid,
+      files: [{ path: configPath, hadFile: true, content: PATCHED }] });
+    const { ConfigConflictError } = await import('../config/errors.js');
+    await expect(launch(adapter, { isProcessAlive: () => false })).rejects.toBeInstanceOf(ConfigConflictError);
+    expect(writes).toEqual([]);
+    expect(JSON.parse(await readFile(configPath,'utf8'))).toEqual({model:'left-over-patch'});
+    expect(backupExists('test-agent','global')).toBe(true);
+    expect(backupExists('foreign-agent','project',join(testDir,'other project'))).toBe(true);
+  });
+
   it('takes a fresh backup of the recovered config, owned by the new launch', async () => {
     const { adapter } = await leaveCrashedSession(DEAD_PID);
     const { readBackup } = await import('../config/store.js');

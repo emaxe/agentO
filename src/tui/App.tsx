@@ -15,10 +15,11 @@ import { LaunchAgent } from './screens/LaunchAgent.js';
 import { Providers } from './screens/Providers.js';
 import { Profiles } from './screens/Profiles.js';
 import { Agents } from './screens/Agents.js';
+import { Diagnostics } from './screens/Diagnostics.js';
+import { History } from './screens/History.js';
 import { Settings } from './screens/Settings.js';
-import { Antigravity } from './screens/Antigravity.js';
 import { readConfig } from '../config/store.js';
-import { readUiState, setWorkspacePin, type LastLaunch } from '../config/ui-state.js';
+import { readUiState, setWorkspacePin, nameWorkspacePin, setWorkspacePreference, type LastLaunch } from '../config/ui-state.js';
 import { canonicalWorkspace } from '../config/workspace.js';
 import { buildQuickLaunchView, type ResolvedLaunch } from './quick-launch.js';
 import type { ExecRequest } from '../launcher/independent.js';
@@ -34,8 +35,9 @@ export type Screen =
   | 'providers'
   | 'profiles'
   | 'agents'
-  | 'settings'
-  | 'antigravity';
+  | 'diagnostics'
+  | 'history'
+  | 'settings';
 
 interface AppProps {
   outcome?: { agent: string; recovery: string };
@@ -52,6 +54,7 @@ function quickDisplay(item: ResolvedLaunch): QuickLaunchItemView {
     profileName: item.profileName,
     agentLabel: item.agentLabel,
     ...(item.model ? { model: item.model } : {}),
+    providerName: item.providerName,
     mode: item.ref.mode,
     scope: item.ref.scope,
     pinned: Boolean(item.pinned),
@@ -94,11 +97,15 @@ export function App({
           providers: config.providers.length,
           profiles: config.profiles.length,
           repeatNeedsReview: quick.lastNeedsReview,
+          invalidReferences: quick.invalidReferences,
+          ...(quick.preferred ? { preferred: quickDisplay(quick.preferred) } : {}),
+          invalidPreference: quick.invalidPreference,
           ...(last
             ? {
                 lastLaunch: {
                   profileName: last.profileName,
                   model: last.model,
+                  providerName: last.providerName,
                   agentLabel: last.agentLabel,
                   mode: last.ref.mode,
                   scope: last.ref.scope,
@@ -172,9 +179,15 @@ export function App({
       <MainMenu
         outcome={outcome}
         state={menuState}
+        loading={!menuState}
         onSelect={navigate}
         onSelectQuick={handleQuickSelect}
         onTogglePin={handleTogglePin}
+        onPreference={async item => {
+          try { await setWorkspacePreference(process.cwd(), item?.ref); setMenuRefresh(count => count + 1); }
+          catch (error) { setMenuState(previous => ({ ...(previous ?? { providers: 0, profiles: 0 }), error: String(error) })); }
+        }}
+        onNamePin={async (item, name) => { await nameWorkspacePin(process.cwd(), item.ref, item.ref.name, name); setMenuRefresh(count => count + 1); }}
         onExit={exit}
       />
     );
@@ -233,18 +246,11 @@ export function App({
     );
   }
 
+  if (screen === 'diagnostics') return <Diagnostics onBack={goBack} />;
+  if (screen === 'history') return <History onBack={goBack} />;
+
   if (screen === 'settings') {
     return <Settings onBack={goBack} />;
-  }
-
-  if (screen === 'antigravity') {
-    return (
-      <Antigravity
-        onBack={goBack}
-        onExec={handleExec}
-        {...(launchError ? { launchError } : {})}
-      />
-    );
   }
 
   return (
@@ -252,6 +258,11 @@ export function App({
       onSelect={navigate}
       onSelectQuick={handleQuickSelect}
       onTogglePin={handleTogglePin}
+        onPreference={async item => {
+          try { await setWorkspacePreference(process.cwd(), item?.ref); setMenuRefresh(count => count + 1); }
+          catch (error) { setMenuState(previous => ({ ...(previous ?? { providers: 0, profiles: 0 }), error: String(error) })); }
+        }}
+        onNamePin={async (item, name) => { await nameWorkspacePin(process.cwd(), item.ref, item.ref.name, name); setMenuRefresh(count => count + 1); }}
       onExit={exit}
     />
   );

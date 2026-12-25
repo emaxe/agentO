@@ -155,9 +155,7 @@ describe('workspace quick launches', () => {
     const { workId } = await writeBaseConfig();
     const { nested } = await makeRepo('repo-a');
     process.chdir(nested);
-    const { writeLastLaunch, readUiState, setWorkspacePin } = await import(
-      '../config/ui-state.js'
-    );
+    const { writeLastLaunch, readUiState, setWorkspacePin } = await import('../config/ui-state.js');
     const ref = {
       profileId: workId,
       agentId: 'claude-code' as const,
@@ -199,6 +197,8 @@ describe('workspace quick launches', () => {
       cwd: nested,
       scope: 'global',
     });
+    const { runPreparedSession } = await import('../launcher/session.js');
+    await runPreparedSession(onExec.mock.calls[0]![0],async()=>0);
     const state = await readUiState();
     const entry = state.workspaceHistory?.entries[0];
     expect(entry?.pins).toEqual([ref]);
@@ -230,7 +230,9 @@ describe('workspace quick launches', () => {
     const cache = await installedCache();
     const onExec = vi.fn();
     const { LaunchAgent } = await import('./screens/LaunchAgent.js');
-    const ui = render(<LaunchAgent repeatLast onBack={vi.fn()} onExec={onExec} agentStatusCache={cache} />);
+    const ui = render(
+      <LaunchAgent repeatLast onBack={vi.fn()} onExec={onExec} agentStatusCache={cache} />,
+    );
     const preview = await poll(
       ui.lastFrame,
       (frame) => frame.includes('Launch Preview') && frame.includes('Enter launch'),
@@ -240,13 +242,13 @@ describe('workspace quick launches', () => {
     expect(onExec).not.toHaveBeenCalled();
     expect(preview).toContain('Configuration changed; review is required.');
     expect(preview).toContain('Directory:');
-    expect(preview.replace(/\s+/g, '')).toContain(
-      repoB.repo.replace(/\s+/g, '').slice(-12),
-    );
+    expect(preview.replace(/\s+/g, '')).toContain(repoB.repo.replace(/\s+/g, '').slice(-12));
     await settle();
     ui.stdin.write('\r');
     await poll(ui.lastFrame, () => onExec.mock.calls.length > 0, 'reviewed fallback launch ran');
     expect(prepareChildMock.mock.calls[0]?.[0]).toMatchObject({ cwd: repoB.repo });
+    const { runPreparedSession } = await import('../launcher/session.js');
+    await runPreparedSession(onExec.mock.calls[0]![0],async()=>0);
     const state = await readUiState();
     expect(state.workspaceHistory?.entries.map((entry) => entry.workspace)).toEqual(
       expect.arrayContaining([repoA.repo, repoB.repo]),
@@ -292,7 +294,9 @@ describe('workspace quick launches', () => {
     const cache = await installedCache();
     const onExec = vi.fn();
     const { LaunchAgent } = await import('./screens/LaunchAgent.js');
-    const ui = render(<LaunchAgent repeatLast onBack={vi.fn()} onExec={onExec} agentStatusCache={cache} />);
+    const ui = render(
+      <LaunchAgent repeatLast onBack={vi.fn()} onExec={onExec} agentStatusCache={cache} />,
+    );
     const frame = await poll(
       ui.lastFrame,
       (value) => value.includes('Launch Preview') && value.includes('Enter launch'),
@@ -300,9 +304,7 @@ describe('workspace quick launches', () => {
     );
     expect(prepareChildMock).not.toHaveBeenCalled();
     expect(frame).toContain('Directory:');
-    expect(frame.replace(/\s+/g, '')).toContain(
-      repoA.nested.replace(/\s+/g, '').slice(-12),
-    );
+    expect(frame.replace(/\s+/g, '')).toContain(repoA.nested.replace(/\s+/g, '').slice(-12));
     await settle();
     ui.stdin.write('\r');
     await poll(ui.lastFrame, () => onExec.mock.calls.length > 0, 'nested cwd launch runs');
@@ -421,7 +423,12 @@ describe('workspace quick launches', () => {
     };
 
     const previewOnly = render(
-      <LaunchAgent initialLaunch={ref} onBack={vi.fn()} onExec={vi.fn()} agentStatusCache={cache} />,
+      <LaunchAgent
+        initialLaunch={ref}
+        onBack={vi.fn()}
+        onExec={vi.fn()}
+        agentStatusCache={cache}
+      />,
     );
     await poll(
       previewOnly.lastFrame,
@@ -433,7 +440,12 @@ describe('workspace quick launches', () => {
 
     prepareChildMock.mockRejectedValueOnce(new Error('prepare failed'));
     const failed = render(
-      <LaunchAgent initialLaunch={ref} onBack={vi.fn()} onExec={vi.fn()} agentStatusCache={cache} />,
+      <LaunchAgent
+        initialLaunch={ref}
+        onBack={vi.fn()}
+        onExec={vi.fn()}
+        agentStatusCache={cache}
+      />,
     );
     await poll(
       failed.lastFrame,
@@ -444,6 +456,68 @@ describe('workspace quick launches', () => {
     failed.stdin.write('\r');
     await poll(failed.lastFrame, (value) => value.includes('prepare failed'), 'failure shown');
     expect((await readUiState()).workspaceHistory).toBeUndefined();
+  });
+
+  it('hands a prepared cleanup hook to the caller even when the UI cache cannot be written', async () => {
+    const { workId } = await writeBaseConfig();
+    const repo = await makeRepo('cache-failure');
+    process.chdir(repo.repo);
+    const state = await import('../config/ui-state.js');
+    vi.spyOn(state, 'writeLastLaunch').mockRejectedValueOnce(new Error('fixture cache error'));
+    const cleanupHook = vi.fn().mockResolvedValue(undefined);
+    prepareChildMock.mockResolvedValueOnce({
+      execReq: { command: 'fake-agent', args: [], env: {} },
+      cleanup: cleanupHook,
+    });
+    const onExec = vi.fn();
+    const { LaunchAgent } = await import('./screens/LaunchAgent.js');
+    const ui = render(
+      <LaunchAgent
+        initialLaunch={{
+          profileId: workId,
+          agentId: 'claude-code',
+          mode: 'child',
+          scope: 'project',
+        }}
+        onBack={vi.fn()}
+        onExec={onExec}
+        agentStatusCache={await installedCache()}
+      />,
+    );
+    await poll(
+      ui.lastFrame,
+      (f) => f.includes('Launch Preview') && f.includes('Enter launch'),
+      'review',
+    );
+    await settle();
+    ui.stdin.write('\r');
+    await poll(ui.lastFrame, () => onExec.mock.calls.length > 0, 'handoff despite cache failure');
+    const { runTuiLoop } = await import('./run-loop.js');
+    await runTuiLoop({
+      startTui: vi.fn().mockResolvedValueOnce(onExec.mock.calls[0][0]).mockResolvedValueOnce(null),
+      spawnAgent: vi.fn().mockResolvedValue(0),
+    });
+    expect(cleanupHook).toHaveBeenCalledOnce();
+  });
+
+  it('cleans a late prepared session after unmount and ignores a second Enter', async () => {
+    const { workId } = await writeBaseConfig();
+    const repo = await makeRepo('late-prepare');
+    process.chdir(repo.repo);
+    const cleanupHook = vi.fn().mockResolvedValue(undefined);
+    let finish!: (value: unknown) => void;
+    prepareChildMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const onExec = vi.fn();
+    const { LaunchAgent } = await import('./screens/LaunchAgent.js');
+    const ui = render(<LaunchAgent initialLaunch={{ profileId: workId, agentId: 'claude-code', mode: 'child', scope: 'project' }} onBack={vi.fn()} onExec={onExec} agentStatusCache={await installedCache()} />);
+    await poll(ui.lastFrame, f => f.includes('Launch Preview') && f.includes('Enter launch'), 'review');
+    await settle();
+    ui.stdin.write('\r'); ui.stdin.write('\r');
+    await vi.waitFor(() => expect(prepareChildMock).toHaveBeenCalledOnce());
+    ui.unmount();
+    finish({ execReq: { command: 'fake-agent', args: [], env: {} }, cleanup: cleanupHook });
+    await vi.waitFor(() => expect(cleanupHook).toHaveBeenCalledOnce());
+    expect(onExec).not.toHaveBeenCalled();
   });
 
   it('opens preview with v from a quick launch even when its confirmation matches', async () => {
@@ -530,9 +604,9 @@ describe('workspace quick launches', () => {
       ui.lastFrame,
       (value) =>
         value.includes('Launch Preview') &&
-        value.includes('Technical details') &&
+        value.includes('Technical details hidden') &&
         value.includes('Enter launch'),
-      'preview with details',
+      'preview summary',
     );
     expect(frame).toContain("What's changed");
     expect(frame).toContain('Where:');
@@ -541,20 +615,15 @@ describe('workspace quick launches', () => {
     expect(frame).toContain('Agent:    Claude Code');
     await settle();
     ui.stdin.write('d');
-    const collapsed = await poll(
-      ui.lastFrame,
-      (value) => value.includes('Technical details hidden'),
-      'details collapsed',
-    );
-    expect(collapsed).toContain("What's changed");
-    expect(collapsed).toContain('Warning:');
-    expect(collapsed).not.toContain('Agent:    Claude Code');
+    const expanded = await poll(ui.lastFrame, value => value.includes('Technical details') && !value.includes('Technical details hidden'), 'details expanded');
+    expect(expanded).toContain('Files:');
+
     await settle();
     ui.stdin.write('d');
     await poll(
       ui.lastFrame,
-      (value) => value.includes('Technical details') && value.includes('Agent:    Claude Code'),
-      'details shown again',
+      (value) => value.includes('Technical details hidden') && value.includes('Agent:    Claude Code'),
+      'details collapsed again',
     );
   });
 });

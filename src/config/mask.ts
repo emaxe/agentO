@@ -11,3 +11,18 @@ export function maskSecret(secret: string): string {
   const tail = secret.length > 8 ? secret.slice(-4) : '';
   return tail ? `••••••••${tail}` : '••••••••';
 }
+
+/** Remove known credential values before truncating or displaying untrusted errors. */
+export function redactSecretText(text: string, secret: string | undefined): string {
+  if (!secret) return text;
+  const variants = new Set([secret, secret.trim(), JSON.stringify(secret).slice(1, -1)]);
+  try {
+    variants.add(encodeURIComponent(secret));
+  } catch {
+    /* malformed Unicode */
+  }
+  for (const value of [...variants].sort((a, b) => b.length - a.length)) {
+    if (value) text = text.split(value).join('[redacted]');
+  }
+  return text;
+}

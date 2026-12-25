@@ -46,11 +46,17 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Build (Node 18)
+        # Vitest's globalSetup builds dist for all supported test runtimes.
+        # Node 18 skips Vitest but still needs a fresh build for smoke checks.
+        if: matrix.node == '18'
+        run: npm run build
+
       - name: Test
         # vitest 4 requires Node >= 20.12 (imports `styleText` from node:util).
         # On Node 18 the CLI itself is still built and smoke-tested below.
         if: matrix.node != '18'
-        run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
 
       - name: Upload test report
         if: failure() && matrix.node != '18'
@@ -59,9 +65,6 @@ jobs:
           name: junit-${{ matrix.os }}-node${{ matrix.node }}
           path: reports/junit.xml
           if-no-files-found: ignore
-
-      - name: Build
-        run: npm run build
 
       - name: Smoke-check the built CLI
         run: |

@@ -197,6 +197,8 @@ export interface StreamState {
   id: string;
   model: string;
   initialized: boolean;
+  finished: boolean;
+  seenItems: Set<number>;
   /** Maps output_index (or '__reasoning__') → Anthropic content_block index. */
   itemIndexMap: Map<number | string, number>;
   nextBlockIndex: number;
@@ -210,6 +212,8 @@ export function createStreamState(id: string, model: string): StreamState {
     id,
     model,
     initialized: false,
+    finished: false,
+    seenItems: new Set(),
     itemIndexMap: new Map(),
     nextBlockIndex: 0,
     inputTokens: 0,
@@ -223,6 +227,7 @@ export function convertStreamChunk(
   state: StreamState,
 ): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
+  if (state.finished) return out;
   const type = String(event.type ?? '');
 
   if (!state.initialized && type === 'response.created') {
@@ -252,6 +257,8 @@ export function convertStreamChunk(
       const outputIndex =
         typeof event.output_index === 'number' ? event.output_index : state.nextBlockIndex;
       const itemType = String(item.type ?? '');
+      if (state.seenItems.has(outputIndex) || (itemType !== 'message' && itemType !== 'function_call')) break;
+      state.seenItems.add(outputIndex);
       const blockIndex = state.nextBlockIndex++;
       state.itemIndexMap.set(outputIndex, blockIndex);
 
@@ -328,15 +335,15 @@ export function convertStreamChunk(
       const blockIndex = state.itemIndexMap.get(outputIndex);
       if (blockIndex !== undefined) {
         out.push({ type: 'content_block_stop', index: blockIndex });
+        state.itemIndexMap.delete(outputIndex);
       }
       break;
     }
 
     case 'response.completed': {
-      const reasoningBlockIndex = state.itemIndexMap.get(REASONING_KEY);
-      if (reasoningBlockIndex !== undefined) {
-        out.push({ type: 'content_block_stop', index: reasoningBlockIndex });
-      }
+      for (const blockIndex of state.itemIndexMap.values()) out.push({ type: 'content_block_stop', index: blockIndex });
+      state.itemIndexMap.clear();
+      state.finished = true;
 
       const response = isRecord(event.response) ? event.response : {};
       const rawUsage = isRecord(response.usage) ? response.usage : undefined;

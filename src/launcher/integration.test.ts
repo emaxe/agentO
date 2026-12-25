@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
+import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Provider, Profile } from '../config/schema.js';
+import type { LaunchTransactionOptions } from './transaction.js';
+import {
+  assertFixturePath,
+  createIsolatedEnvironment,
+} from '../test-utils/isolated-environment.js';
 
 let testDir = '';
 
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: vi.fn(() => testDir) };
-});
+let fixture: ReturnType<typeof createIsolatedEnvironment>;
 
 vi.mock('../launcher/shell-path-resolver.js', () => ({
   shellPathResolver: { resolve: vi.fn().mockResolvedValue('/usr/bin:/bin') },
@@ -30,19 +32,40 @@ import { startAnthropicScrubberProxy } from '../proxy/anthropic-scrubber.js';
 const mockStartOpenAIProxy = vi.mocked(startOpenAIProxy);
 const mockStartAnthropicScrubberProxy = vi.mocked(startAnthropicScrubberProxy);
 
-beforeEach(async () => {
+beforeEach(() => {
+  fixture = createIsolatedEnvironment();
+  testDir = fixture.home;
   vi.resetModules();
   mockStartOpenAIProxy.mockClear();
   mockStartAnthropicScrubberProxy.mockClear();
-  const { tmpdir } = await vi.importActual<typeof import('node:os')>('node:os');
-  testDir = await mkdtemp(join(tmpdir(), 'agento-int-test-'));
-  process.env.HOME = testDir;
 });
 
-afterEach(async () => {
-  await rm(testDir, { recursive: true, force: true });
-  delete process.env.HOME;
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  fixture.dispose();
 });
+
+async function prepareIsolated(options: LaunchTransactionOptions) {
+  const { adapter, scope, cwd } = options;
+  const paths = adapter.configPaths(cwd);
+  assertFixturePath(fixture.root, paths[scope]);
+  if (cwd) assertFixturePath(fixture.root, cwd);
+  if (adapter.id === 'codex') {
+    assertFixturePath(fixture.root, paths.global);
+    if (!adapter.snapshotConfigFiles) throw new Error('Codex snapshot is required');
+    const files = await adapter.snapshotConfigFiles(scope, cwd);
+    for (const file of files) {
+      if (!file.path) throw new Error('Codex snapshot path is required');
+      assertFixturePath(fixture.root, file.path);
+    }
+  }
+  const { getBackupPath } = await import('../config/store.js');
+  assertFixturePath(fixture.root, getBackupPath(adapter.id, scope, cwd));
+  const { prepareLaunchTransaction } = await import('./transaction.js');
+  return prepareLaunchTransaction(options);
+}
 
 const provider: Provider = {
   id: '00000000-0000-0000-0000-000000000001',
@@ -62,10 +85,9 @@ const profile: Profile = {
 
 describe('launch/restore integration', () => {
   it('1. Full child-mode cycle: config file created then deleted on cleanup', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -81,7 +103,6 @@ describe('launch/restore integration', () => {
   });
 
   it('2. Original config restored after cleanup when file existed before launch', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const configPath = join(testDir, '.claude', 'settings.json');
@@ -92,7 +113,7 @@ describe('launch/restore integration', () => {
       mode: 0o600,
     });
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -113,10 +134,9 @@ describe('launch/restore integration', () => {
   });
 
   it('3. Second launch with active backup throws agento restore error', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
-    await prepareLaunchTransaction({
+    await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -125,7 +145,7 @@ describe('launch/restore integration', () => {
     });
 
     await expect(
-      prepareLaunchTransaction({
+      prepareIsolated({
         adapter: claudeCodeAdapter,
         profile,
         providers: [provider],
@@ -136,11 +156,10 @@ describe('launch/restore integration', () => {
   });
 
   it('4. Independent mode: backup persists until explicit deleteBackup', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
-    const { backupExists, deleteBackup } = await import('../config/store.js');
+    const { backupExists, deleteBackup, readBackupEntry } = await import('../config/store.js');
 
-    await prepareLaunchTransaction({
+    await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -149,12 +168,11 @@ describe('launch/restore integration', () => {
     });
 
     expect(backupExists(claudeCodeAdapter.id, 'global')).toBe(true);
-    await deleteBackup(claudeCodeAdapter.id, 'global');
+    await deleteBackup((await readBackupEntry(claudeCodeAdapter.id, 'global'))!);
     expect(backupExists(claudeCodeAdapter.id, 'global')).toBe(false);
   });
 
   it('5. Claude Code with openrouter provider injects local proxy into config ANTHROPIC_BASE_URL', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const openrouterProvider: Provider = {
@@ -172,7 +190,7 @@ describe('launch/restore integration', () => {
       models: [{ providerId: openrouterProvider.id, model: 'claude-3-5-sonnet' }],
     };
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile: openrouterProfile,
       providers: [openrouterProvider],
@@ -193,7 +211,6 @@ describe('launch/restore integration', () => {
   });
 
   it('6. Claude Code with fireworks provider injects local proxy into config ANTHROPIC_BASE_URL', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const fireworksProvider: Provider = {
@@ -214,7 +231,7 @@ describe('launch/restore integration', () => {
       models: [{ providerId: fireworksProvider.id, model: 'accounts/fireworks/models/kimi-k2p6' }],
     };
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile: fireworksProfile,
       providers: [fireworksProvider],
@@ -235,10 +252,9 @@ describe('launch/restore integration', () => {
   });
 
   it('7. Claude Code with anthropic provider does not inject proxy', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -255,7 +271,6 @@ describe('launch/restore integration', () => {
   });
 
   it('8. Claude Code with openai-compatible provider injects local OpenAI proxy into config ANTHROPIC_BASE_URL', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const openaiProvider: Provider = {
@@ -271,7 +286,7 @@ describe('launch/restore integration', () => {
       models: [{ providerId: openaiProvider.id, model: 'gpt-4' }],
     };
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile: openaiProfile,
       providers: [openaiProvider],
@@ -290,7 +305,6 @@ describe('launch/restore integration', () => {
   });
 
   it('9. Claude Code with custom-api provider (openai mode) injects local OpenAI proxy into config ANTHROPIC_BASE_URL', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const customProvider: Provider = {
@@ -308,7 +322,7 @@ describe('launch/restore integration', () => {
       models: [{ providerId: customProvider.id, model: 'gpt-4' }],
     };
 
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile: customProfile,
       providers: [customProvider],
@@ -329,7 +343,6 @@ describe('launch/restore integration', () => {
   });
 
   it('10. Codex project scope: both TOML files deleted on cleanup (hadFile: false)', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { codexAdapter } = await import('../adapters/codex.js');
 
     const codexProvider: Provider = {
@@ -346,7 +359,7 @@ describe('launch/restore integration', () => {
     };
 
     const cwd = join(testDir, 'project');
-    const { cleanup } = await prepareLaunchTransaction({
+    const { cleanup } = await prepareIsolated({
       adapter: codexAdapter,
       profile: codexProfile,
       providers: [codexProvider],
@@ -370,14 +383,13 @@ describe('launch/restore integration', () => {
   });
 
   it('7. Project scope: generated config is git-excluded and holds no plaintext key', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter, CLAUDE_API_KEY_ENV } = await import('../adapters/claude-code.js');
 
     // Minimal repo layout — enough for findGitRoot/resolveGitCommonDir.
     const cwd = join(testDir, 'repo');
     await mkdir(join(cwd, '.git', 'info'), { recursive: true });
 
-    const { cleanup, warnings, execReq } = await prepareLaunchTransaction({
+    const { cleanup, warnings, execReq } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],
@@ -400,13 +412,12 @@ describe('launch/restore integration', () => {
   });
 
   it('8. Global scope leaves git exclude untouched', async () => {
-    const { prepareLaunchTransaction } = await import('./transaction.js');
     const { claudeCodeAdapter } = await import('../adapters/claude-code.js');
 
     const cwd = join(testDir, 'repo');
     await mkdir(join(cwd, '.git', 'info'), { recursive: true });
 
-    const { cleanup, warnings } = await prepareLaunchTransaction({
+    const { cleanup, warnings } = await prepareIsolated({
       adapter: claudeCodeAdapter,
       profile,
       providers: [provider],

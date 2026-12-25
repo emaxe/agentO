@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => {
     readUiState: vi.fn(),
     launchChild: vi.fn(),
     launchIndependent: vi.fn(),
-    spawnSync: vi.fn(),
+    executeIndependent: vi.fn(),
     listAgents: vi.fn(),
     getAgentCommand: vi.fn(),
     mockAdapter,
@@ -45,7 +45,8 @@ vi.mock('../../config/store.js', () => ({
   readConfig: mocks.readConfig,
 }));
 
-vi.mock('../../config/ui-state.js', () => ({
+vi.mock('../../config/ui-state.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../config/ui-state.js')>(),
   readUiState: mocks.readUiState,
 }));
 
@@ -55,10 +56,7 @@ vi.mock('../../launcher/child.js', () => ({
 
 vi.mock('../../launcher/independent.js', () => ({
   launchIndependent: mocks.launchIndependent,
-}));
-
-vi.mock('../../platform/spawn.js', () => ({
-  spawnCommandSync: mocks.spawnSync,
+  executeIndependent: mocks.executeIndependent,
 }));
 
 vi.mock('../../agents/registry.js', () => ({
@@ -145,7 +143,7 @@ describe('launch command — mode/scope validation', () => {
     // Default launchers
     mocks.launchChild.mockResolvedValue(0);
     mocks.launchIndependent.mockResolvedValue({ command: 'qwen', args: [], env: {} });
-    mocks.spawnSync.mockReturnValue({ status: 0 });
+    mocks.executeIndependent.mockResolvedValue(0);
 
     // Spy on process.exit and console.error
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -230,7 +228,7 @@ describe('launch command — mode/scope validation', () => {
   });
 
   it('propagates the agent exit code in independent mode', async () => {
-    mocks.spawnSync.mockReturnValue({ status: 3 });
+    mocks.executeIndependent.mockResolvedValue(3);
 
     await runLaunch(['-p', 'default', '-a', 'qwen', '--mode', 'independent']);
 
@@ -262,14 +260,9 @@ describe('launch command — mode/scope validation', () => {
   });
 
   it('exits 127 when the agent command is missing in independent mode', async () => {
-    mocks.spawnSync.mockReturnValue({
-      status: null,
-      error: Object.assign(new Error('spawn qwen ENOENT'), { code: 'ENOENT' }),
-    });
-
+    mocks.executeIndependent.mockResolvedValue(127);
     await runLaunch(['-p', 'default', '-a', 'qwen', '--mode', 'independent']);
-
-    expect(errorSpy).toHaveBeenCalledWith('Error: failed to start "qwen": spawn qwen ENOENT');
+    expect(mocks.executeIndependent).toHaveBeenCalledOnce();
     expect(exitSpy).toHaveBeenCalledWith(127);
   });
 

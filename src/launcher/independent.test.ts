@@ -1,20 +1,28 @@
 vi.mock('../config/config-operation.js', () => ({
   withConfigOperation: async (operation: () => Promise<unknown>) => operation(),
   assertConfigFilesAvailable: vi.fn().mockResolvedValue(undefined),
+  findConfigConflict: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { AgentAdapter } from '../adapters/base.js';
 import type { Profile, Provider } from '../config/schema.js';
 
-vi.mock('../config/store.js', () => ({
-  writeBackup: vi.fn(),
-  readBackup: vi.fn(),
-  backupExists: vi.fn(() => false),
-  deleteBackup: vi.fn(),
-  inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
-  readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
-}));
+vi.mock('../config/store.js', () => {
+  const readBackup = vi.fn();
+  return {
+    writeBackup: vi.fn(),
+    readBackup,
+    readBackupEntry: async (...args: unknown[]) => {
+      const manifest = await readBackup(...args);
+      return manifest ? { manifest, path: '/fixture/selected.bak.json' } : null;
+    },
+    backupExists: vi.fn(() => false),
+    deleteBackup: vi.fn(),
+    inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
+    readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
+  };
+});
 
 vi.mock('./shell-path-resolver.js', () => ({
   shellPathResolver: {
@@ -59,7 +67,7 @@ function makeAdapter(currentConfig: Record<string, unknown> | null = null): Agen
 describe('launchIndependent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockWriteBackup.mockResolvedValue(undefined);
+    mockWriteBackup.mockResolvedValue('session-1');
   });
 
   it('writes a v2 backup manifest before writing new config', async () => {

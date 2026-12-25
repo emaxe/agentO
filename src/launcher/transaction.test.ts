@@ -1,6 +1,7 @@
 vi.mock('../config/config-operation.js', () => ({
   withConfigOperation: async (operation: () => Promise<unknown>) => operation(),
   assertConfigFilesAvailable: vi.fn().mockResolvedValue(undefined),
+  findConfigConflict: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { unlink } from 'node:fs/promises';
@@ -8,14 +9,21 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { AgentAdapter } from '../adapters/base.js';
 import type { Profile, Provider } from '../config/schema.js';
 
-vi.mock('../config/store.js', () => ({
-  writeBackup: vi.fn(),
-  readBackup: vi.fn(),
-  backupExists: vi.fn(() => false),
-  deleteBackup: vi.fn().mockResolvedValue(undefined),
-  inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
-  readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
-}));
+vi.mock('../config/store.js', () => {
+  const readBackup = vi.fn();
+  return {
+    writeBackup: vi.fn(),
+    readBackup,
+    readBackupEntry: async (...args: unknown[]) => {
+      const manifest = await readBackup(...args);
+      return manifest ? { manifest, path: '/fixture/selected.bak.json' } : null;
+    },
+    backupExists: vi.fn(() => false),
+    deleteBackup: vi.fn().mockResolvedValue(undefined),
+    inferBackupFileFormat: vi.fn((path: string) => (path.endsWith('.toml') ? 'toml' : 'json')),
+    readConfig: vi.fn().mockResolvedValue({ settings: { mergeAgentConfigs: true } }),
+  };
+});
 
 vi.mock('./shell-path-resolver.js', () => ({
   shellPathResolver: {
@@ -161,7 +169,7 @@ function patchedEntry(
 describe('prepareLaunchTransaction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockWriteBackup.mockResolvedValue(undefined);
+    mockWriteBackup.mockResolvedValue('session-1');
     mockReadBackup.mockResolvedValue(null);
     mockDeleteBackup.mockResolvedValue(undefined);
     mockUnlink.mockResolvedValue(undefined);
@@ -241,7 +249,7 @@ describe('prepareLaunchTransaction', () => {
       }),
     ).rejects.toThrow('Active backup already exists');
 
-    expect(adapter.buildConfig).not.toHaveBeenCalled();
+    // Pure validation may run before reserving; no adapter file may be written.
     expect(adapter.writeConfig).not.toHaveBeenCalled();
   });
 
@@ -326,7 +334,7 @@ describe('prepareLaunchTransaction', () => {
 
     expect(adapter.writeConfig).toHaveBeenCalledTimes(setupWriteCount + 1);
     expect(adapter.writeConfig).toHaveBeenLastCalledWith(existingConfig, 'global', undefined);
-    expect(mockDeleteBackup).toHaveBeenCalledWith('test-agent', 'global', undefined);
+    expect(mockDeleteBackup).toHaveBeenCalledWith(expect.objectContaining({ path: '/fixture/selected.bak.json' }));
   });
 
   it('cleanup removes the config path when the backup had no file', async () => {
@@ -360,7 +368,7 @@ describe('prepareLaunchTransaction', () => {
 
     expect(mockUnlink).toHaveBeenCalledWith('/home/user/.config/test.json');
     expect(adapter.writeConfig).toHaveBeenCalledTimes(setupWriteCount);
-    expect(mockDeleteBackup).toHaveBeenCalledWith('test-agent', 'global', undefined);
+    expect(mockDeleteBackup).toHaveBeenCalledWith(expect.objectContaining({ path: '/fixture/selected.bak.json' }));
   });
 
   it('cleanup tolerates a missing config file when the backup had no file', async () => {

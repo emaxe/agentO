@@ -81,6 +81,26 @@ describe('Launch wizard mode/scope footer', () => {
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  it('treats search punctuation as text, and only opens help after Escape', async () => {
+    const { LaunchAgent } = await import('./LaunchAgent.js');
+    const onBack = vi.fn();
+    const onExec = vi.fn();
+    const { stdin, lastFrame } = render(<LaunchAgent onBack={onBack} onExec={onExec} agentStatusCache={await installedCache()} />);
+    await poll(lastFrame, f => f.includes('work'), 'profile');
+    await settle();
+    for (const key of ['/', 'q', '?', '/', 'paste']) { stdin.write(key); await settle(); }
+    expect(lastFrame()).not.toContain('show this help');
+    expect(lastFrame()).toContain('q?/paste');
+    expect(onBack).not.toHaveBeenCalled();
+    expect(onExec).not.toHaveBeenCalled();
+    stdin.write('\u001b'); await settle();
+    stdin.write('?'); await settle();
+    expect(lastFrame()).toContain('Launch Agent');
+    stdin.write('\u001b'); await settle();
+    expect(lastFrame()).toContain('work');
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
   it('shows the effective mode and scope with the selected profile', async () => {
     const { LaunchAgent } = await import('./LaunchAgent.js');
     const { lastFrame } = render(
@@ -162,6 +182,34 @@ describe('Launch wizard mode/scope footer', () => {
     await poll(lastFrame, (f) => f.includes('▶ Codex CLI'), 'last agent highlighted');
   });
 
+  it('ignores a late review after back and a new preview request', async () => {
+    const module = await import('../../launcher/preview.js');
+    const actual = module.describeLaunchReview;
+    let resolveOld!: () => void;
+    let delayed = false;
+    vi.spyOn(module, 'describeLaunchReview').mockImplementationOnce(async (options, merge) => {
+      const result = await actual(options, merge);
+      delayed = true;
+      await new Promise<void>(resolve => { resolveOld = resolve; });
+      return { ...result, preview: { ...result.preview, model: 'obsolete-review' } };
+    });
+    const { LaunchAgent } = await import('./LaunchAgent.js');
+    const { stdin, lastFrame } = render(<LaunchAgent onBack={vi.fn()} agentStatusCache={await installedCache()} />);
+    await poll(lastFrame, f => f.includes('Profile: work'), 'profile');
+    await settle(); stdin.write('\r');
+    await poll(lastFrame, f => f.includes('v preview'), 'agent');
+    await settle(); stdin.write('v');
+    await vi.waitFor(() => expect(delayed).toBe(true));
+    stdin.write('\u001b');
+    await poll(lastFrame, f => f.includes('Select Agent'), 'back');
+    await settle(); stdin.write('v');
+    await poll(lastFrame, f => f.includes('Technical details hidden'), 'new review');
+    resolveOld();
+    await settle();
+    expect(lastFrame()).not.toContain('obsolete-review');
+    expect(lastFrame()).toContain('Model:    m1');
+  });
+
   it('opens a read-only launch preview with v and returns with Escape', async () => {
     const { LaunchAgent } = await import('./LaunchAgent.js');
     const { stdin, lastFrame } = render(
@@ -181,8 +229,11 @@ describe('Launch wizard mode/scope footer', () => {
       'preview screen',
     );
     expect(preview).toContain('Mode:     child');
-    expect(preview).toContain('Files:');
-    expect(preview).toContain('.claude');
+    expect(preview).toContain('Technical details hidden');
+    await settle(); stdin.write('d');
+    await poll(lastFrame, f => f.includes('Files:'), 'expanded files');
+    await settle(); stdin.write('\u001b[B'); await settle();
+    expect(lastFrame()).toContain('.claude');
 
     await settle();
     stdin.write('\u001B');

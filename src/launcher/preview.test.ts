@@ -113,3 +113,78 @@ describe('describeLaunch', () => {
     expect(preview.warnings.some((warning) => warning.includes('active backup'))).toBe(true);
   });
 });
+
+describe('shared reservations in preview', () => {
+  it('finds another Codex project owner without touching its backup or creating config', async () => {
+    const { codexAdapter } = await import('../adapters/codex.js');
+    const { describeLaunch } = await import('./preview.js');
+    const { writeBackup, readBackup } = await import('../config/store.js');
+    const owner = join(homeDir, 'owner');
+    const files = await codexAdapter.snapshotConfigFiles!('project', owner);
+    const options = { adapter: codexAdapter, profile, providers: [provider], mode: 'child' as const, scope: 'project' as const, cwd: projectDir };
+    expect((await describeLaunch(options)).conflict).toBeUndefined();
+    await writeBackup('codex', 'project', { cwd: owner, pid: process.pid, files });
+    const before = await readBackup('codex', 'project', owner);
+    const preview = await describeLaunch(options);
+    expect(preview.conflict).toContain(owner);
+    expect(preview.conflict).toContain('shared config file');
+    expect(preview.recoveryTarget).toEqual({agentId:'codex',scope:'project',cwd:owner});
+    expect(await readBackup('codex', 'project', owner)).toEqual(before);
+    expect(preview.files.every(file => !existsSync(file.path))).toBe(true);
+    const { assertConfigFilesAvailable } = await import('../config/config-operation.js');
+    await expect(assertConfigFilesAvailable(await codexAdapter.snapshotConfigFiles!('project', projectDir), 'codex')).rejects.toThrow('shared config file');
+  });
+});
+
+describe('connection descriptions', () => {
+  it('uses the actual Qwen proxy selection and independent lifetime without opening ports', async () => {
+    const { qwenAdapter } = await import('../adapters/qwen.js');
+    const { describeLaunch } = await import('./preview.js');
+    const endpoint = {...provider, baseUrl: 'https://api.openai.com/v1'};
+    const opts = {adapter:qwenAdapter, providers:[endpoint], mode:'independent' as const, scope:'project' as const, cwd:projectDir};
+    const direct = await describeLaunch({...opts, profile:{...profile, models:[{providerId:provider.id,model:'gpt-4.1'}]}});
+    const proxy = await describeLaunch({...opts, profile:{...profile, models:[{providerId:provider.id,model:'gpt-5'}]}});
+    expect(direct.connection).toBe('Direct');
+    expect(proxy.connection).toBe('Via proxy');
+    expect(proxy.warnings.join(' ')).toContain('Proxy stops when the agent exits');
+    expect(proxy.files.every(file => !existsSync(file.path))).toBe(true);
+  });
+});
+
+describe('cross-adapter and stale reservation preview', () => {
+  it('shows Hermes CLI/Desktop conflict and does not block env-only', async () => {
+    const { hermesAdapter, hermesDesktopAdapter } = await import('../adapters/hermes.js');
+    const { copilotAdapter } = await import('../adapters/copilot.js');
+    const { describeLaunch } = await import('./preview.js');
+    const { writeBackup } = await import('../config/store.js');
+    const path = hermesAdapter.configPaths(projectDir).global;
+    await writeBackup('hermes', 'global', {cwd: projectDir, pid:process.pid, files:[{path,hadFile:false,content:null}]});
+    const opts = {profile,providers:[provider],scope:'global' as const,mode:'child' as const,cwd:projectDir};
+    expect((await describeLaunch({...opts,adapter:hermesDesktopAdapter})).conflict).toContain('hermes');
+    expect((await describeLaunch({...opts,adapter:copilotAdapter})).conflict).toBeUndefined();
+  });
+  it('keeps a foreign stale shared-file reservation until the owner scope is recovered', async () => {
+    const { codexAdapter } = await import('../adapters/codex.js');
+    const { writeBackup, readBackup } = await import('../config/store.js');
+    const { describeLaunch } = await import('./preview.js');
+    const owner = join(homeDir,'previous-project');
+    const files = await codexAdapter.snapshotConfigFiles!('project',owner);
+    await writeBackup('codex','project',{cwd:owner,pid:2147483647,files});
+    const before = await readBackup('codex','project',owner);
+    const result = await describeLaunch({adapter:codexAdapter,profile,providers:[provider],mode:'child',scope:'project',cwd:projectDir});
+    expect(result.conflict).toContain(owner);
+    expect(await readBackup('codex','project',owner)).toEqual(before);
+  });
+  it('does not block own stale backup and does not restore it during preview', async () => {
+    const { openCodeAdapter } = await import('../adapters/opencode.js');
+    const { describeLaunch } = await import('./preview.js');
+    const { writeBackup, readBackup } = await import('../config/store.js');
+    const file = openCodeAdapter.configPaths(projectDir).project;
+    await writeBackup('opencode','project',{cwd:projectDir,pid:2147483647,files:[{path:file,hadFile:false,content:null}]});
+    const before = await readBackup('opencode','project',projectDir);
+    const preview = await describeLaunch({adapter:openCodeAdapter,profile,providers:[provider],mode:'child',scope:'project',cwd:projectDir});
+    expect(preview.backup.stale).toBe(true);
+    expect(preview.conflict).toBeUndefined();
+    expect(await readBackup('opencode','project',projectDir)).toEqual(before);
+  });
+});

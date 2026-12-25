@@ -6,15 +6,17 @@
  */
 import { Command } from 'commander';
 import { readConfig } from '../../config/store.js';
-import { readUiState } from '../../config/ui-state.js';
+import { canonicalWorkspace } from '../../config/workspace.js';
+import { getWorkspaceEntry, readUiState, writeLastLaunch } from '../../config/ui-state.js';
 import { getAgentCommand, listAgents } from '../../agents/registry.js';
 import { describeIncompatibility } from '../../agents/compatibility.js';
 import { launchChild } from '../../launcher/child.js';
-import { launchIndependent } from '../../launcher/independent.js';
-import { describeLaunch, describePreviewLines } from '../../launcher/preview.js';
-import { LaunchModeSchema, LaunchScopeSchema, type Profile } from '../../config/schema.js';
+import { launchIndependent, executeIndependent } from '../../launcher/independent.js';
+import { createInterface } from 'node:readline/promises';
+import { describeLaunch, describeLaunchReview, describePreviewLines } from '../../launcher/preview.js';
+import { AgentIdSchema, LaunchModeSchema, LaunchScopeSchema, type Profile } from '../../config/schema.js';
 import { applyLaunchModel } from '../../config/profile-models.js';
-import { spawnCommandSync } from '../../platform/spawn.js';
+import { describeLocalError, localErrorAction } from '../../config/errors.js';
 
 const SUPPORTED_AGENT_IDS = listAgents({ dev: true })
   .map((agent) => agent.id)
@@ -93,13 +95,18 @@ export function createLaunchCommand(): Command {
         command: Command,
       ) => {
         const dev = resolveDevOption(command, opts.dev);
+        let secrets: string[] = [];
         try {
           const config = await readConfig();
+          secrets = config.providers.map(provider => provider.apiKey);
           const ui = await readUiState();
+          const workspace = getWorkspaceEntry(ui, canonicalWorkspace(process.cwd()));
+          const preferred = workspace?.preferred;
           const last = ui.lastLaunch;
+          const usingPreference = !!preferred && (!opts.profile || !opts.agent || !opts.mode || !opts.scope);
           const usingLast = !opts.profile || !opts.agent;
-          const profileRef = opts.profile ?? last?.profileId;
-          const agentRef = opts.agent ?? last?.agentId;
+          const profileRef = opts.profile ?? preferred?.profileId ?? last?.profileId;
+          const agentRef = opts.agent ?? preferred?.agentId ?? last?.agentId;
 
           if (!profileRef || !agentRef) {
             console.error(
@@ -107,7 +114,8 @@ export function createLaunchCommand(): Command {
             );
             return process.exit(1);
           }
-          if (usingLast) {
+          if (usingPreference) console.error("Note: using project launch preferences for omitted options.");
+          else if (usingLast) {
             console.error(`Note: using the last launch (${profileRef} → ${agentRef}).`);
           }
 
@@ -134,7 +142,7 @@ export function createLaunchCommand(): Command {
 
           // Resolve mode and scope: explicit flag, then last launch, then settings.
           const rawMode =
-            opts.mode ?? (usingLast ? last?.mode : undefined) ?? config.settings.defaultLaunchMode;
+            opts.mode ?? preferred?.mode ?? (usingLast ? last?.mode : undefined) ?? config.settings.defaultLaunchMode;
           const modeResult = LaunchModeSchema.safeParse(rawMode);
           if (!modeResult.success) {
             console.error(
@@ -145,7 +153,7 @@ export function createLaunchCommand(): Command {
           const mode = modeResult.data;
 
           const rawScope =
-            opts.scope ??
+            opts.scope ?? preferred?.scope ??
             (usingLast ? last?.scope : undefined) ??
             config.settings.defaultConfigScope;
           const scopeResult = LaunchScopeSchema.safeParse(rawScope);
@@ -162,13 +170,9 @@ export function createLaunchCommand(): Command {
 
           // Same gate the TUI wizard uses to decide which agents to offer, so the
           // two never disagree about what is launchable.
-          const incompatible = describeIncompatibility(
-            adapter,
-            effectiveProfile,
-            config.providers,
-          );
+          const incompatible = describeIncompatibility(adapter, effectiveProfile, config.providers);
           if (incompatible) {
-            console.error(`Error: ${incompatible}`);
+            console.error(`Error: ${describeLocalError(incompatible, secrets)}`);
             process.exit(1);
           }
 
@@ -192,6 +196,20 @@ export function createLaunchCommand(): Command {
             process.exit(0);
           }
 
+          let confirmation: import('../../launcher/launch-plan.js').LaunchConfirmation | undefined;
+          if (usingPreference) {
+            const review = await describeLaunchReview({ adapter, profile: effectiveProfile, providers: config.providers, mode, scope, cwd: launchCwd }, config.settings.mergeAgentConfigs);
+            if (review.preview.conflict) throw new Error(review.preview.conflict);
+            if (workspace?.confirmed?.fingerprint !== review.fingerprint) {
+              if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Review required. Use an interactive terminal or explicit launch options.');
+              for (const line of describePreviewLines(review.preview)) console.log(line);
+              for (const warning of review.preview.warnings) console.warn(warning);
+              const rl = createInterface({ input: process.stdin, output: process.stdout });
+              try { if ((await rl.question('Launch? [y/N] ')).trim().toLowerCase() !== 'y') return; }
+              finally { rl.close(); }
+            }
+            confirmation = { fingerprint: review.fingerprint, mode, ...(opts.model ? { modelOverride: opts.model } : {}) };
+          }
           if (mode === 'child') {
             const exitCode = await launchChild({
               adapter,
@@ -201,7 +219,9 @@ export function createLaunchCommand(): Command {
               command,
               args,
               cwd: launchCwd,
+              ...(confirmation ? { confirmation } : {}),
             });
+            if (confirmation && exitCode===0) await writeLastLaunch({ profileId:profile.id,agentId:AgentIdSchema.parse(adapter.id),mode,scope },confirmation.fingerprint,{cwd:launchCwd}).catch(()=>{});
             process.exit(exitCode);
           } else {
             const execReq = await launchIndependent({
@@ -212,24 +232,19 @@ export function createLaunchCommand(): Command {
               command,
               args,
               cwd: launchCwd,
+              ...(confirmation ? { confirmation } : {}),
             });
             for (const warning of execReq.warnings ?? []) {
               console.warn(`Warning: ${warning}`);
             }
-            const result = spawnCommandSync(execReq.command, execReq.args, {
-              stdio: 'inherit',
-              env: execReq.env,
-              cwd: launchCwd,
-            });
-            if (result.error) {
-              const code = (result.error as NodeJS.ErrnoException).code;
-              console.error(`Error: failed to start "${execReq.command}": ${result.error.message}`);
-              process.exit(code === 'ENOENT' ? 127 : 1);
-            }
-            process.exit(result.status ?? 1);
+            const exitCode=await executeIndependent(execReq, launchCwd);
+            if (confirmation && exitCode===0) await writeLastLaunch({profileId:profile.id,agentId:AgentIdSchema.parse(adapter.id),mode,scope},confirmation.fingerprint,{cwd:launchCwd}).catch(()=>{});
+            process.exit(exitCode);
           }
         } catch (err) {
-          console.error('Error:', err instanceof Error ? err.message : String(err));
+          console.error('Error:', describeLocalError(err, secrets));
+          const action = localErrorAction(err);
+          if (action) console.error(action);
           process.exit(1);
         }
       },

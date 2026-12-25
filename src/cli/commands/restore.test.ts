@@ -1,5 +1,6 @@
 vi.mock('../../config/config-operation.js', () => ({
   withConfigOperation: async (operation: () => Promise<unknown>) => operation(),
+  findConfigConflict: vi.fn(async () => undefined),
 }));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +53,7 @@ const mocks = vi.hoisted(() => {
     agents,
     backupExists: vi.fn(),
     readBackup: vi.fn(),
-    deleteBackup: vi.fn(),
+
     unlink: vi.fn(),
   };
 });
@@ -69,7 +70,11 @@ vi.mock('../../agents/registry.js', () => ({
 vi.mock('../../config/store.js', () => ({
   backupExists: mocks.backupExists,
   readBackup: mocks.readBackup,
-  deleteBackup: mocks.deleteBackup,
+  readBackupEntry: async (agentId: string, scope: string, cwd: string) => {
+    const manifest = await mocks.readBackup(agentId, scope, cwd);
+    return manifest ? { manifest, path: `/backups/${agentId}/${scope}.bak.json` } : null;
+  },
+  deleteBackup: async (entry: { path: string }) => mocks.unlink(entry.path),
   getBackupPath: vi.fn((agentId: string, scope: string) => `/backups/${agentId}/${scope}.bak.json`),
 }));
 
@@ -113,7 +118,6 @@ describe('restore command', () => {
         },
       ],
     });
-    mocks.deleteBackup.mockResolvedValue(undefined);
     mocks.unlink.mockResolvedValue(undefined);
     for (const mockAdapter of Object.values(mocks.adapters)) {
       mockAdapter.writeConfig.mockResolvedValue(undefined);
@@ -132,6 +136,18 @@ describe('restore command', () => {
     vi.restoreAllMocks();
   });
 
+  it('rejects a foreign live owner before writing or deleting the backup', async () => {
+    const old = await mocks.readBackup();
+    mocks.readBackup.mockResolvedValue({...old, pid: process.ppid});
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true);
+    await runRestore(['-a','qwen','-s','global']);
+    expect(probe).toHaveBeenCalledWith(process.ppid, 0);
+    expect(adapter('qwen').writeConfig).not.toHaveBeenCalled();
+    expect(mocks.unlink).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errorSpy).toHaveBeenCalledWith('Error:', expect.stringContaining('still running'));
+  });
+
   it('restores a non-legacy agent through the registry', async () => {
     await runRestore(['-a', 'qwen', '-s', 'global']);
 
@@ -141,7 +157,7 @@ describe('restore command', () => {
       'global',
       '/test/cwd',
     );
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('qwen', 'global', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/qwen/global.bak.json');
     expect(logSpy).toHaveBeenCalledWith('Restored qwen config (global)');
     expect(process.exitCode).toBe(0);
   });
@@ -154,7 +170,7 @@ describe('restore command', () => {
       'project',
       '/test/cwd',
     );
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('codex', 'project', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/codex/project.bak.json');
     expect(process.exitCode).toBe(0);
   });
 
@@ -178,7 +194,7 @@ describe('restore command', () => {
 
     await runRestore(['-a', 'qwen']);
 
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('qwen', 'global', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/qwen/global.bak.json');
     expect(process.exitCode).toBe(0);
   });
 
@@ -189,7 +205,7 @@ describe('restore command', () => {
 
     await runRestore([]);
 
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('qwen', 'global', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/qwen/global.bak.json');
     expect(errorSpy.mock.calls.map((call) => String(call[0])).join(' ')).toContain(
       'only active backup',
     );
@@ -204,7 +220,7 @@ describe('restore command', () => {
     );
     expect(mocks.backupExists).not.toHaveBeenCalled();
     expect(adapter('qwen').writeConfig).not.toHaveBeenCalled();
-    expect(mocks.deleteBackup).not.toHaveBeenCalled();
+    expect(mocks.unlink).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
@@ -217,7 +233,7 @@ describe('restore command', () => {
     expect(mocks.backupExists).not.toHaveBeenCalled();
     expect(mocks.readBackup).not.toHaveBeenCalled();
     expect(adapter('qwen').writeConfig).not.toHaveBeenCalled();
-    expect(mocks.deleteBackup).not.toHaveBeenCalled();
+    expect(mocks.unlink).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
@@ -229,9 +245,9 @@ describe('restore command', () => {
       'project',
       '/test/cwd',
     );
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('opencode', 'project', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/opencode/project.bak.json');
     expect(adapter('opencode').writeConfig.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.deleteBackup.mock.invocationCallOrder[0],
+      mocks.unlink.mock.invocationCallOrder[0],
     );
   });
 
@@ -243,7 +259,7 @@ describe('restore command', () => {
     expect(errorSpy).toHaveBeenCalledWith('Error: No backup found for qwen (global)');
     expect(mocks.readBackup).not.toHaveBeenCalled();
     expect(adapter('qwen').writeConfig).not.toHaveBeenCalled();
-    expect(mocks.deleteBackup).not.toHaveBeenCalled();
+    expect(mocks.unlink).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
@@ -269,7 +285,7 @@ describe('restore command', () => {
 
     expect(mocks.unlink).toHaveBeenCalledWith('/project/.qwen/settings.json');
     expect(adapter('qwen').writeConfig).not.toHaveBeenCalled();
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('qwen', 'project', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/qwen/project.bak.json');
     expect(process.exitCode).toBe(0);
   });
 
@@ -297,7 +313,7 @@ describe('restore command', () => {
       'global',
       '/test/cwd',
     );
-    expect(mocks.deleteBackup).toHaveBeenCalledWith('qwen', 'global', '/test/cwd');
+    expect(mocks.unlink).toHaveBeenCalledWith('/backups/qwen/global.bak.json');
     expect(process.exitCode).toBe(0);
   });
 });

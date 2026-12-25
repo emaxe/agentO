@@ -45,6 +45,26 @@ describe('restoreBackupForAgent', () => {
     };
   }
 
+  it('refuses restoration while a foreign backup owner is alive, then permits recovery', async () => {
+    const { restoreBackupForAgent } = await import('./backup-restore.js');
+    const { writeBackup, readBackup } = await import('./store.js');
+    const agent = adapter();
+    const file = agent.configPaths().global;
+    await writeFile(file, JSON.stringify({ model: 'patched' }));
+    const owner = process.ppid;
+    await writeBackup(agent.id, 'global', { pid: owner, files: [{ path:file, hadFile:true, content:{model:'original'} }] });
+    const before = await readBackup(agent.id, 'global');
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      await expect(restoreBackupForAgent(agent, 'global')).rejects.toThrow('still running');
+      expect(await readBackup(agent.id, 'global')).toEqual(before);
+      expect(JSON.parse(await readFile(file,'utf8'))).toEqual({model:'patched'});
+      probe.mockImplementation(() => { throw Object.assign(new Error('gone'), {code:'ESRCH'}); });
+      await expect(restoreBackupForAgent(agent,'global')).resolves.toBe(true);
+      expect(JSON.parse(await readFile(file,'utf8'))).toEqual({model:'original'});
+    } finally { probe.mockRestore(); }
+  });
+
   it('keeps the backup after a restore failure and permits a successful retry', async () => {
     const { restoreBackupForAgent } = await import('./backup-restore.js');
     const { writeBackup, readBackup, backupExists } = await import('./store.js');

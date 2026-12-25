@@ -4,7 +4,8 @@ import { useKeyInput } from '../use-key-input.js';
 import { useHelp } from '../use-help.js';
 import { HelpOverlay } from '../components/HelpOverlay.js';
 import { StatusLine } from '../components/StatusLine.js';
-import { readConfig, writeConfig } from '../../config/store.js';
+import { readConfig, updateSettings } from '../../config/store.js';
+import type { Settings as StoredSettings } from '../../config/schema.js';
 
 interface SettingDef {
   key: 'defaultLaunchMode' | 'defaultConfigScope' | 'mergeAgentConfigs';
@@ -25,7 +26,7 @@ const SETTINGS: SettingDef[] = [
     descriptions: {
       child: 'Agent runs inside Agento; its config is restored automatically when it exits.',
       independent:
-        "Agent runs with the patched config and it stays patched — restore later with 'agento restore'.",
+        "Agent runs with the patched config and it stays patched — restore later with 'agento restore'. Local proxies stop when the agent exits.",
     },
   },
   {
@@ -101,25 +102,18 @@ export function Settings({ onBack }: SettingsProps): React.JSX.Element {
       const current = values[setting.key];
       const currentIdx = setting.options.indexOf(current);
       const nextOption = setting.options[(currentIdx + 1) % setting.options.length] as string;
-      const newValues = { ...values, [setting.key]: nextOption };
+      const patch = {
+        [setting.key]: setting.key === 'mergeAgentConfigs' ? nextOption === 'true' : nextOption,
+      } as Partial<StoredSettings>;
       saving.current = true;
       setStatus('Saving...');
-      readConfig()
-        .then((config) =>
-          writeConfig({
-            ...config,
-            settings: {
-              ...config.settings,
-              defaultLaunchMode:
-                newValues.defaultLaunchMode as typeof config.settings.defaultLaunchMode,
-              defaultConfigScope:
-                newValues.defaultConfigScope as typeof config.settings.defaultConfigScope,
-              mergeAgentConfigs: newValues.mergeAgentConfigs === 'true',
-            },
-          }),
-        )
-        .then(() => {
-          setValues(newValues);
+      updateSettings(patch)
+        .then((settings) => {
+          setValues({
+            defaultLaunchMode: settings.defaultLaunchMode,
+            defaultConfigScope: settings.defaultConfigScope,
+            mergeAgentConfigs: String(settings.mergeAgentConfigs),
+          });
           setStatus('Saved');
         })
         .catch((err) => setStatus(`Error: ${String(err)}`))

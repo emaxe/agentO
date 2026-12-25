@@ -107,13 +107,51 @@ afterEach(async () => {
 });
 
 describe('Codex launch model picker', () => {
+  it('rejects a stale profile editor in the launch wizard and reloads on cancel', async () => {
+    const { LaunchAgent } = await import('./screens/LaunchAgent.js');
+    const { listProfiles, updateProfile } = await import('../profiles/profile-manager.js');
+    const ui = render(<LaunchAgent onBack={() => {}} agentStatusCache={await installedCache()} />);
+    try {
+      await poll(ui.lastFrame, (frame) => frame.includes('Profile: work'), 'profile selected');
+      await settle();
+      ui.stdin.write('\r');
+      await poll(ui.lastFrame, (frame) => frame.includes('▶ Codex CLI'), 'codex highlighted');
+      await settle();
+      ui.stdin.write('e');
+      await poll(ui.lastFrame, (frame) => frame.includes('Edit Profile'), 'editor open');
+      const current = (await listProfiles())[0]!;
+      const updated = await updateProfile(current.id, {
+        modelSettings: { version: 1, defaultModel: 'm2' },
+      });
+      await settle();
+      ui.stdin.write('\t');
+      await settle();
+      ui.stdin.write('s');
+      await settle();
+      ui.stdin.write('s');
+      await poll(
+        ui.lastFrame,
+        (frame) => frame.includes('changed') && frame.includes('reopen'),
+        'conflict visible',
+      );
+      expect(await listProfiles()).toEqual([updated]);
+      await settle();
+      ui.stdin.write('\u001b');
+      await poll(
+        ui.lastFrame,
+        (frame) => frame.includes('Codex start model: m2 (profile default)'),
+        'fresh default after cancel',
+      );
+    } finally {
+      ui.unmount();
+    }
+  }, 10000);
+
   it('uses the selected model in preview, fingerprint metadata, and launch config; repeat returns to default', async () => {
     const onExec = vi.fn();
     const cache = await installedCache();
     const { LaunchAgent } = await import('./screens/LaunchAgent.js');
-    const ui = render(
-      <LaunchAgent onBack={() => {}} onExec={onExec} agentStatusCache={cache} />,
-    );
+    const ui = render(<LaunchAgent onBack={() => {}} onExec={onExec} agentStatusCache={cache} />);
     await poll(ui.lastFrame, (frame) => frame.includes('Profile: work'), 'profile selected');
     await settle();
     ui.stdin.write('\r');
@@ -141,8 +179,7 @@ describe('Codex launch model picker', () => {
     await poll(
       ui.lastFrame,
       (frame) =>
-        frame.includes('Codex start model: m2') &&
-        frame.includes('one-off; profile default: m1'),
+        frame.includes('Codex start model: m2') && frame.includes('one-off; profile default: m1'),
       'one-off selection shown',
     );
 
@@ -184,6 +221,8 @@ describe('Codex launch model picker', () => {
         },
       ]).model,
     ).toBe('m2');
+    const { runPreparedSession } = await import('../launcher/session.js');
+    await runPreparedSession(onExec.mock.calls[0]![0], async()=>0);
     const { readUiState } = await import('../config/ui-state.js');
     const state = await readUiState();
     expect(state.workspaceHistory?.entries[0]?.recent[0]).toEqual({
@@ -192,7 +231,10 @@ describe('Codex launch model picker', () => {
       mode: 'child',
       scope: 'project',
     });
-    expect(state.workspaceHistory?.entries[0]?.confirmed?.metadata?.model).toBe('m2');
+    expect(state.workspaceHistory?.entries[0]?.confirmed?.metadata).toBeUndefined();
+    expect(state.confirmedLaunch?.metadata).toBeUndefined();
+    expect(JSON.stringify(state)).not.toContain('m2');
+    expect(state.confirmedLaunch?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(state)).not.toContain('sk-test-secret');
 
     ui.unmount();

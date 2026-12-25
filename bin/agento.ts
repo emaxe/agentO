@@ -8,6 +8,7 @@
  */
 import { program } from 'commander';
 import { createRequire } from 'module';
+import { createRunCommand } from '../src/cli/commands/run.js';
 import { createLaunchCommand } from '../src/cli/commands/launch.js';
 import { createProviderCommand } from '../src/cli/commands/provider.js';
 import { createProfileCommand } from '../src/cli/commands/profile.js';
@@ -15,9 +16,8 @@ import { createRestoreCommand } from '../src/cli/commands/restore.js';
 import { createAgentCommand } from '../src/cli/commands/agent.js';
 import { createConfigCommand } from '../src/cli/commands/config.js';
 import { createDoctorCommand } from '../src/cli/commands/doctor.js';
-import { createAgyCommand } from '../src/cli/commands/agy.js';
-import { forwardSignals } from '../src/launcher/signal-forwarding.js';
-import { spawnCommand } from '../src/platform/spawn.js';
+import { waitForAgent, type ProcessOutcome } from '../src/launcher/session.js';
+import { describeLocalError } from '../src/config/errors.js';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../../package.json') as { version: string };
@@ -30,13 +30,13 @@ program
 
 // Register CLI subcommands
 program.addCommand(createLaunchCommand());
+program.addCommand(createRunCommand());
 program.addCommand(createProviderCommand());
 program.addCommand(createProfileCommand());
 program.addCommand(createRestoreCommand());
 program.addCommand(createAgentCommand());
 program.addCommand(createConfigCommand());
 program.addCommand(createDoctorCommand());
-program.addCommand(createAgyCommand());
 
 /** Set once a signal made agento terminate the agent; the TUI loop must not reopen after that. */
 let terminatedBySignal = false;
@@ -47,34 +47,10 @@ let terminatedBySignal = false;
  * Signals are handled for the agent's lifetime: with no handler, Ctrl+C or
  * SIGTERM ended agento before `run-loop` could restore the patched agent config.
  */
-function spawnAsync(
-  command: string,
-  args: string[],
-  env: Record<string, string | undefined>,
-): Promise<number | null> {
-  return new Promise<number | null>((resolve, reject) => {
-    const child = spawnCommand(command, args, {
-      stdio: 'inherit',
-      cwd: process.cwd(),
-      env,
-    });
-    const forwarding = forwardSignals(child);
-
-    child.on('error', (err) => {
-      forwarding.dispose();
-      reject(err);
-    });
-
-    child.on('exit', (code, signal) => {
-      forwarding.dispose();
-      if (forwarding.wasSignalled()) terminatedBySignal = true;
-      if (signal) {
-        resolve(null);
-      } else {
-        resolve(code ?? 0);
-      }
-    });
-  });
+async function spawnAsync(command: string, args: string[], env: Record<string, string>): Promise<ProcessOutcome> {
+  const result = await waitForAgent({ command, args, env }, process.cwd());
+  if (result.signalled) terminatedBySignal = true;
+  return result;
 }
 
 // Default action: launch interactive TUI
@@ -107,7 +83,7 @@ program.action(() => {
     .then(() => {
       if (terminatedBySignal) process.exitCode = 1;
     })
-    .catch(console.error);
+    .catch(error => console.error('Error:', describeLocalError(error)));
 });
 
 program.parse(process.argv);

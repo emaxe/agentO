@@ -208,3 +208,48 @@ describe('ui state', () => {
     ).toBeUndefined();
   });
 });
+
+describe('named workspace pins', () => {
+  it('names, renames, removes names and rejects stale edits or duplicates', async () => {
+    const { setWorkspacePin, nameWorkspacePin, readUiState } = await getState();
+    const cwd = join(testDir, 'repo');
+    const ref = { profileId: 'one', agentId: 'codex' as const, mode: 'child' as const, scope: 'project' as const };
+    const second = { ...ref, profileId: 'two' };
+    await setWorkspacePin(cwd, ref, true);
+    await setWorkspacePin(cwd, second, true);
+    await nameWorkspacePin(cwd, ref, undefined, ' Work ');
+    await expect(nameWorkspacePin(cwd, second, undefined, 'work')).rejects.toThrow('already exists');
+    await expect(nameWorkspacePin(cwd, ref, undefined, 'other')).rejects.toThrow('changed');
+    await nameWorkspacePin(cwd, ref, 'work', 'renamed');
+    await expect(setWorkspacePin(cwd, ref, false)).rejects.toThrow('Remove');
+    await nameWorkspacePin(cwd, ref, 'renamed', undefined);
+    expect((await readUiState()).workspaceHistory?.entries[0]?.pins).toContainEqual(ref);
+  });
+
+  it('protects three named pins and a named workspace from eviction', async () => {
+    const { setWorkspacePin, nameWorkspacePin, writeLastLaunch, readUiState } = await getState();
+    const cwd = join(testDir, 'repo');
+    const ref = { profileId: 'one', agentId: 'codex' as const, mode: 'child' as const, scope: 'project' as const };
+    for (let i = 0; i < 3; i++) {
+      const pin = { ...ref, profileId: String(i) };
+      await setWorkspacePin(cwd, pin, true);
+      await nameWorkspacePin(cwd, pin, undefined, 'name' + i);
+    }
+    await expect(setWorkspacePin(cwd, ref, true)).rejects.toThrow('All pins');
+    for (let i = 0; i < 22; i++) await writeLastLaunch(ref, undefined, { cwd: join(testDir, 'other' + i) });
+    expect((await readUiState()).workspaceHistory?.entries.find(entry => entry.pins.length === 3)?.pins.map(pin => pin.name)).toEqual(['name2', 'name1', 'name0']);
+  });
+});
+
+it('keeps a workspace preference separate from name and last launch', async () => {
+  const { setWorkspacePin, setWorkspacePreference, nameWorkspacePin, readUiState, writeLastLaunch } = await getState();
+  const cwd = join(testDir, 'repo');
+  const ref = { profileId: 'one', agentId: 'codex' as const, mode: 'child' as const, scope: 'project' as const };
+  await setWorkspacePin(cwd, ref, true);
+  await setWorkspacePreference(cwd, ref);
+  await nameWorkspacePin(cwd, ref, undefined, 'name');
+  await writeLastLaunch({ ...ref, profileId: 'two' }, undefined, { cwd });
+  expect((await readUiState()).workspaceHistory?.entries[0]?.preferred).toEqual(ref);
+  await setWorkspacePreference(cwd);
+  expect((await readUiState()).workspaceHistory?.entries[0]?.preferred).toBeUndefined();
+});

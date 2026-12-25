@@ -37,17 +37,12 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   ├── kilo.ts            # Адаптер Kilo Code
 │   │   ├── kimi.ts            # Адаптер Kimi Code
 │   │   ├── hermes.ts          # Адаптер Hermes Agent / Hermes Desktop
-│   │   ├── agy.ts             # Registry-only native descriptor для Google Antigravity CLI
 │   │   ├── resolve-base-model.ts # Выбор base-модели профиля
 │   │   └── merge-config.ts    # Хелпер conservative merge для адаптеров
-│   ├── antigravity/           # Нативный Google Antigravity CLI (agy)
-│   │   ├── launcher.ts        # Валидация --model, env/PATH, native ExecRequest и CLI-сессия
-│   │   └── catalog.ts         # Read-only `agy models` с таймаутом и conservative парсингом
 │   ├── agents/
 │   │   └── registry.ts        # Единый registry агентов: adapter, command, args, installer, label
 │   ├── cli/commands/          # CLI команды (Commander)
 │   │   ├── launch.ts          # agento launch
-│   │   ├── agy.ts             # agento agy [--model ID] [--list-models]
 │   │   ├── provider.ts        # agento provider
 │   │   ├── profile.ts         # agento profile
 │   │   ├── restore.ts         # agento restore (--list, scope/agent inference)
@@ -75,8 +70,7 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   ├── pi.ts              # Установщик PI
 │   │   ├── kilo.ts            # Установщик Kilo Code
 │   │   ├── kimi.ts            # Установщик Kimi Code
-│   │   ├── hermes.ts          # Установщик Hermes Agent / Hermes Desktop
-│   │   └── agy.ts             # Manual-only инструкция/детект установленного Antigravity CLI
+│   │   └── hermes.ts          # Установщик Hermes Agent / Hermes Desktop
 │   ├── launcher/              # Запуск агентов
 │   │   ├── child.ts           # Child mode (backup → patch → spawn → restore)
 │   │   ├── independent.ts     # Independent mode (backup → patch → exec)
@@ -112,7 +106,7 @@ AgentO — CLI-инструмент для управления конфигур
 │   │   │   └── useLaunchWizard.ts # Машина состояний мастера запуска (profile/agent/preview/install/edit-profile/recovery)
 │   │   ├── wizards/
 │   │   │   └── ProfileWizard.tsx  # Мастер добавления профиля
-│   │   └── screens/           # Экраны TUI (MainMenu, LaunchAgent, LaunchPreview, Providers, Profiles, Agents, Settings, Antigravity, формы)
+│   │   └── screens/           # Экраны TUI (MainMenu, LaunchAgent, LaunchPreview, Providers, Profiles, Agents, History, Diagnostics, Settings, формы)
 ```
 
 ## Кроссплатформенность (macOS / Linux / Windows)
@@ -225,7 +219,6 @@ Generic-адаптеры используют `defaultModel`; Codex — `codex.d
 - `displayName` — человекочитаемое имя
 - `dev?` — legacy-флаг разработки: если выставлен, скрывает агента из UI/CLI. Сейчас ни один адаптер его не выставляет; `--dev` принимается для обратной совместимости и ничего не меняет
 - `envOnly?` — конфиг передаётся только через env-переменные (`writeConfig` — no-op, файлы не создаются и не бэкапятся). Выставлен у `copilot` и `goose`; preview показывает «environment variables only» и не выдумывает файлы
-- `nativeOnly?` — нативный CLI с собственной авторизацией (сейчас `agy`, Google Antigravity). AgentO не читает/не пишет его auth/settings, профильные API-профили несовместимы (`supportedProviderTypes: []`, `buildConfig`/transaction отклоняют), запуск идёт только через `agento agy` / TUI-маршрут `Antigravity`
 - `configPaths(cwd?)` → `{ global, project }` — пути к конфигам агента
 - `readConfig(scope, cwd?)` — читает текущий конфиг агента
 - `snapshotConfigFiles?(scope, cwd?)` — опционально: описывает все физические файлы для backup manifest, если один logical scope затрагивает несколько файлов
@@ -251,7 +244,6 @@ Generic-адаптеры используют `defaultModel`; Codex — `codex.d
 | Kimi Code | `kimi` | `kimi` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | TOML (`~/.kimi/config.toml`, legacy `~/.kimi/config.json` читается) | Игнорирует | `default_model`, `providers.<name>` (`type`, `base_url`, `api_key`), `models.<name>`; project и global указывают на один файл. |
 | Hermes Agent | `hermes` | `hermes` | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | YAML (`$HERMES_HOME/config.yaml`, иначе `~/.hermes/config.yaml`; на Windows `%LOCALAPPDATA%\hermes\config.yaml`) | Игнорирует | `model` (`provider`, `default`, `base_url`, `api_key`) + `providers.<key>` (`name`, `api`, `api_key`, `default_model`, `models`, `transport`). Ключ провайдера — `agento-<slug>` (не перекрывает встроенные slug'и Hermes). `chat_completions` не пишется (дефолт Hermes), `anthropic_messages`/`codex_responses` — явно. Требует зависимости `yaml`; merge правит `model` и `providers` по ключам, остальное (`toolsets`, `gateway`, `hooks`, `_config_version`) сохраняется. `api_key` пишется инлайн: Desktop переиспользует уже запущенный Electron-инстанс, env при повторном запуске не подхватывается. |
 | Hermes Desktop | `hermes-desktop` | `hermes desktop` | те же 6 | тот же `config.yaml`, что у CLI | Игнорирует | Тот же адаптер; первый запуск собирает Electron-приложение (долго), повторные — быстрые. Оба scope указывают на один файл: project-конфига у Hermes нет. |
-| Google Antigravity CLI | `agy` | `agy` | — (native-only, `supportedProviderTypes: []`) | native (AgentO не читает/не меняет `~/.gemini` auth/settings) | Игнорирует | Нативный Google sign-in, без AgentO API-профиля/ключа. CLI `agento agy [--model ID] [--list-models]`; TUI пункт меню `7` Antigravity CLI: сразу Agent default + ручной ID + фоновый read-only `agy models` (таймаут, stdout подавлен до парсинга, без вывода сырых ошибок/email); после выхода возврат в AgentO. Передаётся только документированный `--model` (ведущий `-`/control chars отклоняются), env/auth сохраняется, settings/permissions не переопределяются. Установщик manual-only (официальный guide). |
 
 ### Локальные proxy
 
@@ -356,9 +348,6 @@ agento launch -p default -a codex --model <modelId>
 agento launch -p wor -a clau
 # Показать, что будет записано, ничего не меняя:
 agento launch -p default -a claude-code --dry-run
-
-# Нативный Google Antigravity CLI (без AgentO API-профиля/ключа):
-agento agy [--model ID] [--list-models]
 ```
 
 ### Управление провайдерами
@@ -367,6 +356,7 @@ agento agy [--model ID] [--list-models]
 agento provider list [--json]
 agento provider add -n "Fireworks AI" -t openai-compatible -k "sk-..." -u "http://..." -M "model1,model2"
 agento provider add -n "Acme" -t openai-compatible -k "sk-..." -u "https://api.acme.test/v1" --fetch-models
+# Предпочтительно --api-key-stdin или --api-key-env NAME; add без источника на TTY читает скрытый ввод, edit сохраняет ключ.
 agento provider edit <name> -M "model1,model2"
 agento provider test <name>
 agento provider remove <name>
@@ -392,8 +382,28 @@ agento restore -a <agent> -s <scope>  # Восстановить конфиг л
 agento restore --list         # Активные бэкапы для текущего каталога
 agento restore -a qwen        # scope выводится, если активен один бэкап
 agento config path [--json]   # Пути config/ui-state/backups
+agento config export          # Версионированный документ без ключей в stdout
+agento config import <file>   # Проверяемый импорт; --dry-run без ввода и записи
 agento doctor [--json]        # Диагностика: версии, конфиг, бэкапы, установленные агенты
+agento doctor --profile Work --agent codex  # Локальная проверка совместимости
+agento doctor --live          # Опциональные ограниченные сетевые проверки (до 4 запросов)
+agento run --list             # Именованные пины текущего workspace
+agento run <name>             # Запуск именованного пина через review и fingerprint
 ```
+
+`agento config export` пишет `format: "agento-config"`, `version: 1` со строгим allowlist
+публичных полей; кастомные адреса опускаются с предупреждением, известные ключи в публичных
+полях останавливают экспорт. `agento config import` проверяет идентичность провайдеров,
+endpoint и изменения файла, затем один раз записывает конфиг после скрытого ввода ключа;
+`--dry-run` печатает план без ввода, сети и записи. Опущенные локальные модели и роли сохраняются.
+
+`agento doctor --live` выполняет не более `LIVE_LIMIT = 4` апстрим-запросов только после
+отдельного подтверждения, с ограниченным телом и без редиректов; retry/replay прокси для live
+отключён, инструменты не исполняются.
+
+Ключ провайдера передаётся без аргументов процесса: `--api-key-stdin`, `--api-key-env <name>`
+или скрытый ввод на TTY при `provider add` без источника. `provider edit` без источника
+сохраняет текущий ключ. Источники взаимоисключающие, креды не попадают в argv.
 
 ## Режимы запуска
 
@@ -428,7 +438,7 @@ Independent mode использует тот же `src/launcher/transaction.ts` 
 
 Запускается по умолчанию при вызове `agento` без аргументов.
 
-- **MainMenu**: Первое действие `Launch last` (`r`) или `Set up AgentO`, далее New launch / Profiles / Providers / Agents & recovery / Settings / Antigravity CLI (agy) — native sign-in (1–7). Показывает cwd, сводку прошлого запуска, активные backups (`b` открывает первый) и раздельные результаты агента/cleanup после child-запуска. Пункт `7` открывает нативный лаунчер Antigravity (Agent default, ручной model ID, фоновый список `agy models`), не требуя AgentO-профиля; после выхода `agy` возвращается главное меню.
+- **MainMenu**: Первое действие `Launch last` (`r`) или `Set up AgentO`, далее New launch / Profiles / Providers / Agents & recovery / Settings (1–6). Показывает cwd, сводку прошлого запуска, активные backups (`b` открывает первый) и раздельные результаты агента/cleanup после child-запуска. Проектный default (`f` задать, `x` сбросить) получает начальный фокус; `n` переименовывает пин, `Ctrl+K` открывает палитру, `h`/`d` — историю сессий и диагностику совместимости. Палитра и эти экраны — штатные маршруты TUI, Enter никогда не исполняет произвольную shell-команду.
 - **LaunchAgent**: Двухшаговый выбор (профиль → агент → запуск). Внизу обоих шагов футер `Profile / mode (m) / scope (s)` — `m`/`s` переключают child/independent и project/global для этого запуска (дефолты берутся из Settings). `AgentSelect` показывает версию установленного агента (`v1.2.3`). Новые/изменённые сочетания открывают review автоматически; знакомые запускаются сразу, `v` всегда открывает review. Для Codex при профиле из >1 модели footer показывает стартовую модель, `c` открывает keyboard-only picker одной из моделей профиля (one-off для этого запуска; по умолчанию — `codex.defaultModel ?? defaultModel`); выбранная модель проходит через тот же effective profile для совместимости, preview, fingerprint и child/independent config, не сохраняется в lastLaunch/pins, а повтор/пин возвращается к default профиля и при изменении fingerprint требует review. При `Active backup already exists` для выбранного scope предлагается `Restore previous config and launch`; пересечения shared files направляют в recovery. `t` раскрывает ошибку; `r` повторяет; `a` открывает recovery. `i` раскрывает причины несовместимости, `e` открывает ProfileEdit и возвращает в мастер.
 - **SetupWizard**: Единый маршрут service/provider → connection/models → model → profile → agent → review → launch. Подтверждённые provider/profile сохраняются; ошибки загрузки моделей допускают ручной ввод. Черновик имени профиля сохраняется при возврате; сохранённый профиль используется повторно.
 - **Providers**: ↑↓ navigate | Enter/a: add | e: edit | d: delete | Esc: back. В режиме edit: `[+ add model]` row → Enter добавляет модель, `i`/`v`/`a` переключают image/video/audio для выделенной модели, `e` редактирует имя, `d` удаляет
@@ -447,7 +457,7 @@ Independent mode использует тот же `src/launcher/transaction.ts` 
 
 Важно: перед передачей управления child process TUI вызывает `process.stdin.pause()` чтобы сбросить состояние stdin.
 
-Агенты с `dev: true` скрывались бы из TUI и CLI, но сейчас таких нет: все 12 входят в registry. Флаг `agento --dev` и `launch --dev` принимаются для совместимости и ничего не меняют.
+Агенты с `dev: true` скрывались бы из TUI и CLI, но сейчас таких нет: все 11 входят в registry. Флаг `agento --dev` и `launch --dev` принимаются для совместимости и ничего не меняют.
 
 ## Тесты
 
@@ -455,6 +465,8 @@ Independent mode использует тот же `src/launcher/transaction.ts` 
 npm test          # Запуск всех тестов
 npm run test:watch  # Watch mode
 ```
+
+Vitest globalSetup (scripts/vitest-build.ts) компилирует свежий dist перед запуском тестов, включая прямой Vitest и фильтры, и перед watch-rerun. Не пропускай smoke при отсутствии dist; ошибка сборки должна прерывать проверку. Для CI на Node 18 (без Vitest) сохрани отдельный build.
 
 Тестовые файлы (Vitest, Node environment):
 
@@ -491,12 +503,6 @@ npm run test:watch  # Watch mode
 | `src/tui/screens/*.test.tsx` | Экраны TUI: меню, launch wizard, провайдеры, профили, агенты, настройки, подтверждения |
 | `src/tui/screens/agent-install.test.tsx` | Автоустановка, ручные инструкции, отсутствующие зависимости, ошибки, retry и ввод во время установки |
 | `src/tui/components/StatusLine.test.tsx` | Цвет статуса и поведение авто-скрытия |
-| `src/antigravity/catalog.test.ts` | `agy models`: read-only спавн, env/PATH, таймаут/abort/ошибки без утечки stderr/email, JSON и текстовый парсинг |
-| `src/antigravity/launcher.test.ts` | Валидация `--model` (leading `-`, control chars, пробелы), сохранение env/auth, отсутствие settings/secret argv |
-| `src/cli/commands/agy.test.ts` | `agento agy`: запуск без конфига/профиля, `--model`, `--list-models`, friendly sign-in ошибки, exit codes |
-| `src/tui/screens/Antigravity.test.tsx` | TUI-маршрут Antigravity: немедленный default/manual, каталог/ошибки/подсказка входа, клавиатура, запуск |
-| `src/tui/antigravity-route.test.tsx` | Main-menu `7` и no-config запуск Antigravity; возврат через `runTuiLoop` после нативной сессии |
-| `src/installers/agy.test.ts` | Manual-only установщик Antigravity CLI и детект версии |
 
 Тесты работают напрямую с `src/` (не требуют сборки).
 
@@ -510,7 +516,13 @@ npm run test:watch  # Watch mode
 npm run build
 ```
 
-Это скомпилирует TypeScript в `dist/`.
+Это очистит `dist/`, скомпилирует TypeScript и выставит exec-бит на `dist/bin/agento.js`.
+`prebuild` (`scripts/clean-dist.mjs`) удаляет старый `dist/`: `tsc` не стирает выход
+удалённых исходников, поэтому без чистки `.js` удалённого модуля остаётся в `dist/`
+и остаётся доступным из глобального `agento`. `postbuild`
+(`scripts/make-bin-executable.mjs`) нужен потому, что `tsc` пишет файлы с правами `644`,
+а глобальная команда после `npm link` — симлинк прямо на `dist/bin/agento.js`.
+Те же шаги выполняет Vitest globalSetup (`scripts/vitest-build.ts`).
 
 ### Почему это важно
 
@@ -551,6 +563,13 @@ npm run format     # Prettier
 - Используется в `writeConfig` адаптеров Claude Code, Qwen, OpenCode при `mergeEnabled=true` (читается из `settings.mergeAgentConfigs`, default `true`).
 - Copilot и Goose не используют (env-only, `writeConfig` — no-op). Codex использует собственную split-file merge-логику.
 - Restore (backup-restore.ts) всегда вызывает `writeConfig` без `mergeEnabled` — exact replacement.
+
+### Launch calculation and lifetime (v0.18)
+
+- `src/launcher/launch-plan.ts` owns sensitive adapter calculation, routing and deterministic launch digest. `describeLaunchReview` exposes only public preview + digest. A confirmed TUI launch re-resolves the profile under the document lock before backup/write, with the operation lock outside it. No network or process lifetime under config.json lock.
+- `src/launcher/session.ts` owns managed process wait, signal subscriptions and exactly-once finalization. CLI/TUI keep display/exit-code policy.
+- `src/tui/hooks/launch-wizard-reducer.ts` owns navigation, selections by ID, preview and recovery state; async effects remain in the hook. ProviderForm owns draft/focus; model/catalog/connection components are controlled views, `useProviderCatalog` owns abort and duplicate request guards.
+- `src/config/errors.ts` formats AgentO diagnostics and structured conflict targets, without exposing provider error bodies. Keep proxy wire protocol behavior separate from AgentO diagnostic messages.
 
 ### Backup / Restore
 
@@ -615,3 +634,16 @@ grep "const providerKey" dist/src/adapters/qwen.js
 - Провайдеры типа `anthropic` не поддерживаются Qwen (проверяется в адаптерах)
 - BaseUrl обязателен для `responses-compatible` и `custom-api`. У `openai-compatible`, `fireworks`, `openrouter` и `anthropic-compatible` есть дефолтные URL (`https://api.openai.com/v1`, `https://api.fireworks.ai/inference/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`); `agento provider add` без `-u` для них валиден
 - Тип `openrouter` поддерживается всеми 4 агентами. OpenRouter предоставляет три API-формата (OpenAI Chat Completions, Anthropic Skin, Responses API), что позволяет использовать его с Claude Code (Anthropic Skin), OpenCode/Qwen (OpenAI-compatible) и Codex (Responses API)
+
+### Дополнения этапа новых возможностей
+
+- `src/config/ui-state.ts`: именованные pins и предпочтения workspace, под существующей блокировкой.
+- `src/config/session-history.ts`: отдельный opt-in журнал очищенных метаданных завершения; запись централизована в runPreparedSession. Выключен по умолчанию; хранит до 50 завершённых сессий на workspace и 20 workspace — время, агент, модель, код выхода и результат restore, без содержимого диалогов, ключей и env. Записи неизвестных агентов отбрасываются при чтении, а не сбрасывают файл.
+- `src/config/portable-config.ts` / `portable-import.ts`: версия 1 allowlist, план и единая запись; ключи не переносятся через экспорт или на изменённый endpoint.
+- `src/cli/commands/run.ts`, `compatibility-doctor.ts`: именованный запуск через прежний fingerprint/transaction, локальная диагностика и ограниченный live только после явного согласия.
+- `src/tui/components/CommandPalette.tsx`, `screens/History.tsx`, `screens/Diagnostics.tsx`: штатные маршруты, не shell-команды. Пресеты в defaults.ts (`PROVIDER_PRESETS`), выбор региона до ввода ключа. Новые зависимости не требуются.
+- `src/config/file-lock.ts` + `writeJsonAtomic`: изменения `config.json` и `ui-state.json` перечитывают документ внутри блокировки и правят только нужную запись, поэтому параллельные изменения providers/profiles и UI state не затирают друг друга.
+
+### v0.19 review follow-up
+- `diagnostic-response.ts` validates diagnostic JSON/SSE without exposing upstream bodies. Compatibility doctor uses read-only launch calculation and actual temporary proxies. The existing live budget stays at four upstream requests; disable proxy retry/replay for diagnostics only.
+- The session-history lock owns bounded one-use pending tickets; workspace clear revokes matching tickets, disable revokes all. Never record a late cleared session. Import preserves omitted records and shows actual key destination before hidden input and final confirmation.

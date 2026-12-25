@@ -2,12 +2,12 @@
 
 [![npm version](https://img.shields.io/npm/v/%40emaxe%2Fagento)](https://www.npmjs.com/package/@emaxe/agento)
 [![CI](https://github.com/emaxe/agentO/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emaxe/agentO/actions/workflows/ci.yml)
-[![Changelog](https://img.shields.io/badge/changelog-0.15.0-blue)](CHANGELOG.md#0150---2026-12-20)
+[![Changelog](https://img.shields.io/badge/changelog-0.16.0-blue)](CHANGELOG.md#0160---2026-12-25)
 [![Node.js](https://img.shields.io/node/v/%40emaxe%2Fagento)](https://www.npmjs.com/package/@emaxe/agento)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](https://github.com/emaxe/agentO#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> Set up once, launch again with one key. Share model profiles and API providers across eleven API-configured AI coding agents, plus native Google Antigravity CLI (`agy`).
+> Set up once, launch again with one key. Share model profiles and API providers across eleven AI coding agents.
 
 AgentO is a CLI tool that centralizes configuration management for popular AI coding agents. Define your API providers once, create profiles with different model combinations, and switch between them with a single command.
 
@@ -28,7 +28,6 @@ AgentO is a CLI tool that centralizes configuration management for popular AI co
 | [PI](https://pi.dev/docs/getting-started/installation) | `pi` | JSON | `anthropic-compatible`, `openai-compatible`, `fireworks`, `openrouter`, `custom-api` | Reads `defaultProvider`/`defaultModel` from `~/.pi/agent/settings.json`. Custom `baseUrl` from `~/.pi/agent/models.json`. |
 | [Copilot](https://github.com/github/copilot-cli) | `copilot` | env vars only | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Config delivered entirely via env vars — no settings file patched. |
 | [Goose](https://goose-docs.ai) | `goose` | env vars only | `openai-compatible`, `anthropic-compatible`, `fireworks`, `openrouter`, `responses-compatible`, `custom-api` | Config delivered entirely via env vars (`GOOSE_PROVIDER`, `GOOSE_MODEL`). |
-| [Google Antigravity CLI](https://antigravity.google/docs/cli/reference/) | `agy` | native (not managed by AgentO) | native Google sign-in only (no AgentO API profile) | Native launcher via `agento agy [--model ID] [--list-models]` or main-menu entry `7`. AgentO never reads or modifies `~/.gemini` auth/settings, never passes API keys/gateway credentials, and passes only documented `--model`; native settings control permissions. Manual installation; explicit updates use the native updater. |
 
 ## Installation
 
@@ -157,7 +156,7 @@ Defaults when adding a model: `image=true`, `video=false`, `audio=false`.
 
 For guided setup, run `agento` and choose **Set up AgentO**. Connect a provider, choose or enter a model, save a profile, select an agent, review the changes, and launch. After that, **r** repeats the last confirmed launch.
 
-The equivalent CLI workflow is below. See the [0.15.0 release notes](CHANGELOG.md#0150---2026-12-20) for the full list of changes.
+The equivalent CLI workflow is below. See the [0.16.0 release notes](CHANGELOG.md#0160---2026-12-25) for the full list of changes.
 
 ### 1. Add API Providers
 
@@ -222,35 +221,29 @@ agento launch -p openai-profile -a opencode
 agento launch -p default -a qwen -m child -s project
 ```
 
-### 4. Native Antigravity CLI (`agy`)
-
-Google Antigravity CLI uses its own Google sign-in and settings, so no AgentO provider or
-profile is needed. Install it using the [official guide](https://antigravity.google/docs/getting-started/)
-(AgentO shows this guide but never auto-installs, signs in, or edits its files), then:
-
-```bash
-agento agy                              # Interactive agy in the current directory
-agento agy --model <model-id>           # Optional per-session model from `agy models`
-agento agy --list-models                # Read-only `agy models` catalog, then exit
-```
-
-`agento agy` preserves the current environment/auth, passes only the documented
-`--model <id>`, and leaves permissions and defaults to native agy settings. The TUI
-main-menu entry **Antigravity CLI (agy)** (`7`) offers **Agent default** immediately,
-a manual model ID entry, and a background read-only `agy models` list (with a timeout);
-if the catalog fails or you are not signed in, default/manual selection still works
-and a friendly `agy login` note is shown. After the native interactive session exits,
-AgentO returns to its main menu. Antigravity is never offered for ordinary API profiles.
-
 ## Interactive TUI
 
 Running `agento` without arguments launches an interactive Terminal User Interface built with [Ink](https://github.com/vadimdemedes/ink) and React.
 
+The screenshots below come from a disposable demo profile (`Acme AI`, `OpenRouter`, placeholder models and paths) — no real keys, providers or directories.
+
+| Main menu | Guided setup |
+|---|---|
+| ![Main menu](docs/images/main-menu.gif) | ![Guided setup](docs/images/setup-wizard.gif) |
+
+| Launch review | Profiles |
+|---|---|
+| ![Launch preview](docs/images/launch-preview.gif) | ![Profiles](docs/images/profiles.gif) |
+
+| Providers | Agents & recovery |
+|---|---|
+| ![Providers](docs/images/providers.gif) | ![Agents and recovery](docs/images/agents.gif) |
+
 ### Main Menu
 
-The first action is **Launch last** (**r**) when a previous launch is available, or **Set up AgentO** for a first launch. Below it are **New launch**, **Profiles**, **Providers**, **Agents & recovery**, **Settings**, and **Antigravity CLI (agy) — native sign-in**. The menu shows the current directory and the last profile, agent, primary model, mode and scope. **1–7** open sections directly; **↑↓ / Enter** select, **?** opens help, and **q / Esc** quits. Entry **7** opens the native Antigravity launcher (Agent default, manual model ID, or catalog list when available) without requiring an AgentO profile or API key; after `agy` exits, AgentO returns to the main menu.
+The first action is **Launch last** (**r**) when a previous launch is available, or **Set up AgentO** when no profile exists. A configured workspace without history focuses **New launch**. Below it are **New launch**, **Profiles**, **Providers**, **Agents & recovery**, and **Settings**. The menu shows the current directory and the last profile, agent, primary model, mode and scope. **1–6** open sections directly; **↑↓ / Enter** select, **?** opens help, and **q / Esc** quits.
 
-The home screen also lists up to **3 pinned** agent+profile launch combinations and recent runs for the current workspace. Workspace identity is the canonical Git root (nested directories map to it; linked worktrees keep their own root) or the canonical working directory outside Git. **Tab** focuses quick launches, **↑↓** selects, **Enter** launches through the normal preview/transaction and confirmation gates, **v** always opens Launch Preview, and **p** pins or unpins the selected combination (**★** pinned, **·** recent). Removed profiles and incompatible providers are omitted and cannot launch. Launching still uses the exact current working directory, not the workspace root. Repins, reordering, or global cached data never bypass exact fingerprint review.
+The home screen also lists up to **3 pinned** agent+profile launch combinations and recent runs for the current workspace. Workspace identity is the canonical Git root (nested directories map to it; linked worktrees keep their own root) or the canonical working directory outside Git. **Tab** focuses quick launches, **↑↓** selects, **Enter** launches through the normal preview/transaction and confirmation gates, **v** always opens Launch Preview, and **p** pins or unpins the selected combination (**★** pinned, **·** recent). Unavailable saved references are omitted, reported with a repair hint, and cannot launch. Each row displays the effective agent model and provider. Launching still uses the exact current working directory, not the workspace root. Repins, reordering, or global cached data never bypass exact fingerprint review.
 
 **r** repeats the current workspace's last launch only through the exact fingerprint gate; a fallback to a legacy or other-workspace `lastLaunch` is marked **review** and always opens Launch Preview using the current cwd. It never restores or writes another repository's config.
 
@@ -260,9 +253,9 @@ Active configuration backups have a separate notice. Press **b** to open recover
 
 Choose **Set up AgentO** to follow one route:
 
-**Provider → Model → Profile → Agent → Review → Launch**
+**Connect → Model → Agent → Review → Launch**
 
-Select an existing provider or connect a known service/custom endpoint. **Load models** is optional: it retrieves the model catalog, without testing generation. If the endpoint is unavailable, retry or enter a model manually in **Models**. Connection data stays in the form after a request or save error. Save the provider explicitly, select a model, and accept or edit the suggested profile name. A single model does not require a tier.
+Select an existing provider or a service. The API key field is focused and masked; **Tab → Enter** opens **Advanced** for the name, URL and API format. A custom endpoint starts in Advanced. **Enter Connect** loads the model catalog only, without a generation request. Escape cancels loading; an unavailable catalog allows retry or a manual model ID. The selected model and editable profile name are saved without duplicate submissions. A single model does not require a tier. A saved catalog is advisory: AgentO warns about unknown IDs (and offers an unambiguous close match) without rewriting custom IDs.
 
 Completed provider/profile saves remain available if you leave setup. A matching saved profile can be reused. Selecting an absent agent opens the installation wizard; compatibility checks use the same rules as CLI launch. The final review lists the model, provider, directory, actual files, environment variable names, and restoration behavior.
 
@@ -272,13 +265,13 @@ Completed provider/profile saves remain available if you leave setup. A matching
 
 Installed agents appear first and keep their selection as status checks finish. **i** opens incompatibility reasons; **e** edits the selected profile and returns to the same launch. Installing an absent agent remains available here. Manage updates and uninstallations in **Agents & recovery**. For Codex profiles with more than one model, **c** opens a keyboard-only picker for this launch's starting model; Enter without picking keeps the profile default fast path. The choice is one-off and is not saved to history or pins, so repeat/pins return to the profile default and require review if the checked launch changed.
 
-A new or changed launch opens **Launch Preview** automatically. **Enter** accepts it; **v** always opens it manually. A confirmed, unchanged launch runs directly when its exact fingerprint matches the previous confirmed launch for the same workspace. Changing the profile, model, credentials, endpoint, mode, scope, directory, merge setting, or affected config paths requires another review. Launch Preview starts with a concise **What's changed / Where / After exit** summary above toggleable **Technical details** (**d**). When the public change list is truncated in the summary, the full list is available in the scrollable technical details. It compares only safe, non-secret public metadata with the previous confirmed launch for the same workspace; if the fingerprint changed without a public diff, it says configuration changed and review is required. Project scope touching global files, env-only delivery, existing backups, warnings, and automatic child/manual independent restore are called out prominently. Warnings and keyboard actions stay visible at narrow sizes. The cache stores a versioned digest and safe metadata, never credentials or generated configuration. Missing or obsolete confirmation data requires review.
+A new or changed launch opens **Launch Preview** automatically. **Enter** accepts it; **v** always opens it manually. A confirmed, unchanged launch runs directly when its exact fingerprint matches the previous confirmed launch for the same workspace. Changing the profile, model, credentials, endpoint, mode, scope, directory, merge setting, or affected config paths requires another review. Launch Preview starts with the agent, profile, effective model/provider, directory, delivery route (**Direct / Via proxy**), scope, **What's changed / Where / After exit**. **Technical details** are collapsed by default; **d** opens the full warning, file and environment-variable-name lists. An overlapping backup is detected without writes, and **Enter/a** opens the owner's recovery instead of starting the agent. When the public change list is truncated in the summary, the full list is available in the scrollable technical details. It compares only safe, non-secret public metadata with the previous confirmed launch for the same workspace; if the fingerprint changed without a public diff, it says configuration changed and review is required. Project scope touching global files, env-only delivery, existing backups, warnings, and automatic child/manual independent restore are called out prominently. Warnings and keyboard actions stay visible at narrow sizes. The cache stores a versioned digest and safe metadata, never credentials or generated configuration. Missing or obsolete confirmation data requires review.
 
 **Project scope can also change global files**, depending on the adapter. Review lists the actual files (including Codex's global files); env-only agents explicitly show that no files are written. **↑↓ / PgUp/PgDn** scroll long preview details and help without hiding warnings or the main action.
 
 If preparation fails, **r** retries, **a** opens recovery, and **t** reveals technical details. An existing backup for the selected scope offers **Restore previous config and launch**, with affected files and known session state shown first. Existing transaction locks and live-session protections still apply; shared-file conflicts identify the backup that must be restored.
 
-In **child mode**, configuration is restored when the agent exits and AgentO returns to the main menu. In **independent mode**, AgentO exits and leaves configuration patched for later restoration.
+In **child mode**, configuration is restored when the agent exits and AgentO returns to the main menu. In **independent mode**, configuration stays patched for later manual restoration. Any temporary local proxy stops when the agent exits, so a patched proxy URL no longer works. A foreign live backup owner must stop before CLI or TUI restore.
 
 ### Forms and Keyboard
 
@@ -315,9 +308,8 @@ Monitor the status of your agent configurations:
 
 - See if each agent has a **global** or **project** config
 - Check if **backups** exist (indicating AgentO has previously patched the config)
-- View config file paths for each agent; **Antigravity CLI** appears once as **native** because AgentO does not manage its config
 - Press **/** to filter by agent name, scope or config path; **f** toggles “modified only”
-- Press **i / u / d** to install / update / uninstall the selected agent. AgentO uses the active installation to select its updater and verifies the CLI on PATH after the command. For a package or desktop app it cannot safely manage, it gives manual guidance rather than installing a competing copy. Antigravity has manual installation and native update; AgentO does not uninstall it.
+- Press **i / u / d** to install / update / uninstall the selected agent. AgentO uses the active installation to select its updater and verifies the CLI on PATH after the command. For a package or desktop app it cannot safely manage, it gives manual guidance rather than installing a competing copy.
 - Press **r** to restore a modified config. AgentO asks for confirmation (`y/Enter: restore`, `n/Esc: cancel`) with affected files and known session state shown before restore replaces/removes the files and clears the backup
 
 ### Settings Screen
@@ -354,8 +346,6 @@ Use **TUI** for exploration and interactive workflows. Use **CLI** for scripting
 | `openrouter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `responses-compatible` | ✅ | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ |
 | `custom-api` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-
-**Native (no AgentO API profile):** `agy` (Google Antigravity CLI) uses existing Google sign-in only and is not compatible with any AgentO API provider/profile.
 
 **Key Constraints:**
 - `claude-code` works with all 6 provider types; non-`anthropic-compatible` providers use a local proxy for protocol translation
@@ -414,16 +404,6 @@ never writes.
 - **Global**: `~/.<agent>/settings.*`
 - **Project**: `./.<agent>/settings.*` or `./<agent>.*`
 
-### `agento agy` — Native Antigravity CLI
-
-```bash
-agento agy [--model <id>] [--list-models]
-```
-
-- `--model <id>` passes only documented `agy --model <id>`; leading `-` and control characters are rejected, and labels with spaces are allowed.
-- `--list-models` runs read-only `agy models` with a timeout in the background, suppresses stdout until parsed, prints **Agent default** plus parsed models (JSON tolerated, common text rows supported), and shows a friendly sign-in note on failure without echoing account text.
-- No provider/profile or API key is required; AgentO preserves current env/auth, does not write agent settings/auth files, and does not pass settings/permission overrides.
-
 ### `agento provider` — Manage Providers
 
 ```bash
@@ -431,7 +411,9 @@ agento provider list [--json]                 # List providers (keys masked)
 agento provider add [options]                 # Add a new provider
   -n, --name <name>         Provider display name (required)
   -t, --type <type>         Provider type: openai-compatible, anthropic-compatible, fireworks, openrouter, responses-compatible, custom-api (required)
-  -k, --api-key <key>       API key (required)
+  -k, --api-key <key>       API key (legacy, visible in process arguments)
+  --api-key-stdin          Read key from a pipe
+  --api-key-env <name>     Read key from a named environment variable
   -u, --base-url <url>      Base URL (required for responses-compatible/custom-api, optional for other types)
   -c, --custom-api-modes <json>  JSON flags {openai,anthropic,responses} (required for custom-api)
   -M, --models <models>     Comma-separated model names
@@ -439,6 +421,17 @@ agento provider add [options]                 # Add a new provider
 agento provider edit <name> [options]         # Edit name/type/key/baseUrl/models (same flags, all optional)
 agento provider test <name> [--json]          # Test the /models endpoint
 agento provider remove <name>                 # Remove a provider (refused while a profile uses it)
+```
+
+Prefer one of the new sources: without a source, add prompts with hidden input on a TTY; non-interactive add requires an explicit source. Edit without a source keeps the current key. Sources are mutually exclusive.
+
+Examples (fictional values):
+
+```bash
+printf '%s\n' 'fixture-key' | agento provider add -n Demo -t openai-compatible -M demo --api-key-stdin
+export AGENTO_DEMO_KEY='fixture-key'
+agento provider edit Demo --api-key-env AGENTO_DEMO_KEY
+unset AGENTO_DEMO_KEY
 ```
 
 **Base URL Defaults:**
@@ -606,21 +599,25 @@ npm install
 ### Scripts
 
 ```bash
-npm run build      # Compile TypeScript to dist/
+npm run build      # Clean dist/, compile TypeScript, mark the CLI entry executable
 npm run dev        # Watch mode compilation
-npm test           # Run all tests
+npm test           # Build fresh dist, then run all tests
 npm run test:watch # Watch mode tests
 npm run typecheck  # TypeScript type checking
 npm run lint       # ESLint
 npm run format     # Prettier
 ```
 
+`npm run build` deletes `dist/` first (`prebuild`), because `tsc` never removes
+output whose source was deleted, and sets the exec bit on `dist/bin/agento.js`
+(`postbuild`) so a global `agento` linked with `npm link` keeps running after a
+clean rebuild.
+
 ### Architecture
 
 ```
 src/
 ├── adapters/         # Agent-specific config translators
-├── antigravity/      # Native Google Antigravity CLI (agy) args/catalog/launcher
 ├── cli/commands/     # CLI command implementations
 ├── config/           # Config schema and storage
 ├── launcher/         # Agent launch logic
@@ -679,3 +676,18 @@ Contributions are welcome! Please:
 ## License
 
 [MIT](LICENSE) © AgentO Contributors
+
+### Workspace commands, local diagnostics and transfer
+
+- In the main menu, use Tab to focus quick launches; `p` pins, `n` names/renames a pin (clear an existing name to remove it), and `f` sets/clears a project default. `x` clears the default, `r` repeats the last launch. Names are case-insensitive, workspace-local, and bounded by the three-pin cache. Named pins are not silently evicted; older AgentO versions may discard their extra metadata on cache writes.
+- `agento run --list` lists names; `agento run work` resolves the current configuration. A changed launch fingerprint requires interactive review. Explicit `launch` arguments override project preferences; a directory never triggers automatic execution.
+- Ctrl+K opens the command palette. `h` opens optional local session history (off by default), `e` toggles recording, `c` then `y` clears the current workspace. Up to 50 completed sessions per workspace, 20 workspaces. No dialog contents, API keys or environments are recorded.
+- `agento doctor --profile Work --agent codex` reports compatibility locally. Add `--live` to request a separate confirmation for up to four bounded network requests that may incur charges. No tools are executed; the live result checks the upstream, not all proxy translation behavior. Ctrl+C cancels.
+- `agento config export` writes a versioned document with no keys. Redirect it to a **new** file, never over config.json. `agento config import ./agento-export.json --dry-run` previews; omit dry-run for interactive hidden key input and confirmation. Custom addresses are omitted and must be explicitly bound. Identity/endpoint conflicts and changed files abort the import. Local settings are retained unless importing into an empty standard config.
+- Guided setup and the Type field's Ctrl+P preset picker include DeepSeek, DashScope (Singapore, Beijing, Virginia, Hong Kong), Moonshot (International, China), Ollama Cloud and LM Studio with real token authentication enabled. Select the region before entering a key; switching connections clears it. Dedicated workspace addresses can be entered in Advanced. Local Ollama and unprotected LM Studio without credentials are not supported by the current required-key policy; no dummy key is supplied.
+
+#### Project defaults, diagnostics and portable import
+
+A valid project default receives initial focus in the main menu; Enter launches the selected reference (review if required), while `r` repeats the last launch. An unavailable default requires clearing or choosing another action. Live compatibility checks validate protocol responses using the selected launch proxy, with retry/replay disabled and at most four upstream requests after confirmation. History is opt-in; clearing a workspace revokes pending session records for it. At most 256 pending history tickets are retained; older tickets can expire without recording a session.
+
+Portable import previews the destination, API mode, key origin and model/assignment changes; explicitly confirm binding a new credential before entering it. Manual URL paths are hidden in the review because they can contain secrets. Omitted local models and roles are retained; incompatible identities or assignments are rejected atomically. Export rejects embedded absolute paths and known keys in required public fields rather than emitting a partial document.

@@ -31,13 +31,6 @@ export interface AgentAdapter<TConfig extends AgentConfig = AgentConfig> {
    */
   readonly envOnly?: boolean;
 
-  /**
-   * Native CLI authenticated outside AgentO (for example Google Antigravity).
-   * AgentO never reads or writes its settings/auth files, and API profiles
-   * cannot run it; it is launched only through its dedicated native route.
-   */
-  readonly nativeOnly?: boolean;
-
   /** Поддерживаемые типы провайдеров */
   readonly supportedProviderTypes: readonly ProviderType[];
 

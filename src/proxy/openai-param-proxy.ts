@@ -20,13 +20,15 @@ import {
   responsesSseError,
   responsesSseToChatResponse,
 } from './chat-responses-adapter.js';
-import { getOutboundAgent, stopServer } from './proxy-utils.js';
+import { getOutboundAgent, stopServer, readRequestBody, isJsonRequest, readSseBlocks } from './proxy-utils.js';
 
 /** Options for starting the OpenAI parameter pass-through proxy server. */
 export interface ParamProxyOptions {
   upstreamUrl: string;
   /** Milliseconds before destroying a stalled upstream request. Default: 120_000. */
   timeoutMs?: number;
+  /** Diagnostic requests must not retry or replay upstream. */
+  retry?: boolean;
 }
 
 /** Running proxy server handle. */
@@ -120,20 +122,7 @@ export function responsesEndpointPath(requestPath: string): string {
   return dir + '/responses';
 }
 
-/** Read the full body of an incoming message into a Buffer. */
-async function readBody(req: http.IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk);
-  }
-  return Buffer.concat(chunks);
-}
 
-/** Determine whether the incoming request has a JSON content type. */
-function isJsonRequest(req: http.IncomingMessage): boolean {
-  const ct = req.headers['content-type'] ?? '';
-  return typeof ct === 'string' && ct.includes('application/json');
-}
 
 /**
  * Copy incoming headers for the upstream request, stripping only the
@@ -183,7 +172,10 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
   const server = http.createServer(async (req, res) => {
     try {
       // Keep the incoming path and query as-is; do not normalize or strip /v1.
-      const targetUrl = new URL(req.url ?? '/', upstream.origin);
+      const requestUrl = new URL(req.url ?? '/', 'http://localhost');
+      const targetUrl = new URL(upstream.origin);
+      targetUrl.pathname = requestUrl.pathname;
+      targetUrl.search = requestUrl.search;
       const headers = copyForwardHeaders(req.headers);
 
       // Inspect the request body only: POST/PATCH/PUT with a JSON content type.
@@ -195,7 +187,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
         isJsonRequest(req);
 
       if (shouldRewrite) {
-        const raw = await readBody(req);
+        const raw = await readRequestBody(req);
         if (raw.length > 0) {
           try {
             const parsed = JSON.parse(raw.toString('utf-8')) as ChatRequest;
@@ -206,6 +198,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
               rewritten = withMaxCompletionTokens(rewritten);
             }
             rewritten = withReasoningDisabledForTools(rewritten);
+            parsedRequest = rewritten;
             body = rewritten === parsed ? raw : Buffer.from(JSON.stringify(rewritten), 'utf-8');
           } catch {
             // Parse failure: forward the raw bytes unchanged.
@@ -241,6 +234,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
        * rather than an empty completion.
        */
       const sendViaBridge = (request: ChatRequest, originalBody: Buffer): void => {
+        if (res.destroyed || res.writableEnded || res.headersSent) return;
         const bridgeBody = Buffer.from(
           JSON.stringify(convertChatRequestToResponses(request, { originalReasoningEffort })),
           'utf-8',
@@ -333,7 +327,6 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
             }
 
             if (isSse) {
-              let buffer = '';
               const events: Array<Record<string, unknown>> = [];
               const chunkState = createChatStreamState(
                 'chatcmpl-' + Date.now(),
@@ -361,18 +354,9 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
                   res.write(`data: ${JSON.stringify(chunk)}\n\n`);
                 }
               };
-              bridgeRes.on('data', (chunk) => {
-                buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-                const blocks = buffer.split('\n\n');
-                buffer = blocks.pop() ?? '';
-                for (const block of blocks) {
-                  for (const event of parseSseBlock(block)) emit(event);
-                }
-              });
-              bridgeRes.on('end', () => {
-                if (buffer.trim()) {
-                  for (const event of parseSseBlock(buffer)) emit(event);
-                }
+              readSseBlocks(bridgeRes, block => {
+                for (const event of parseSseBlock(block)) emit(event);
+              }, () => {
                 if (wantsStream) {
                   if (!res.writableEnded && !res.destroyed) {
                     res.write('data: [DONE]\n\n');
@@ -441,6 +425,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
       };
 
       const sendUpstream = (payload: Buffer | undefined): void => {
+        if (res.destroyed || res.writableEnded || res.headersSent) return;
         const proxyReq = upstreamModule.request(
           targetUrl,
           { method: req.method, headers, agent: getOutboundAgent(upstream) },
@@ -464,7 +449,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
                 }
 
                 if (
-                  !retriedMaxTokens &&
+                  options.retry !== false && !retriedMaxTokens &&
                   payload !== undefined &&
                   parsedBody !== undefined &&
                   parsedRequest !== undefined &&
@@ -482,7 +467,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
                 }
 
                 if (
-                  !retriedToolsReasoning &&
+                  options.retry !== false && !retriedToolsReasoning &&
                   parsedBody !== undefined &&
                   parsedRequest !== undefined &&
                   parsedRequest.reasoning_effort !== 'none' &&
@@ -500,7 +485,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
                 // this model (reasoning-only families). Replay through the
                 // Responses API once.
                 if (
-                  !bridged &&
+                  options.retry !== false && !bridged &&
                   parsedRequest !== undefined &&
                   parsedBody !== undefined &&
                   Array.isArray(parsedRequest.tools) &&
@@ -572,6 +557,7 @@ export async function startOpenAIParamProxy(options: ParamProxyOptions): Promise
         }
       };
 
+      res.once('close', () => { if (!res.writableEnded) activeRequest?.destroy(); });
       req.on('error', () => {
         activeRequest?.destroy();
       });

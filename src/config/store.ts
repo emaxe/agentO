@@ -3,8 +3,16 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path, { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { AgentOConfigSchema, type AgentOConfig, type LaunchScope } from './schema.js';
+import {
+  AgentOConfigSchema,
+  SettingsSchema,
+  type Settings,
+  type AgentOConfig,
+  type LaunchScope,
+} from './schema.js';
 import { unlinkWithRetry, writeJsonAtomic, writeJsonAtomicExclusive } from './atomic-write.js';
+import { withFileLock } from './file-lock.js';
+import { ConfigConflictError } from './errors.js';
 
 const CONFIG_DIR = join(homedir(), '.agento');
 const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
@@ -148,7 +156,7 @@ function migrateConfig(raw: unknown): unknown {
 /**
  * Reads the AgentO config from disk.
  * The returned object is owned by the caller — do not mutate it directly.
- * Always produce a new config object and pass it to `writeConfig`.
+ * Use mutateConfig for read-modify-write operations.
  */
 export async function readConfig(): Promise<AgentOConfig> {
   if (!existsSync(CONFIG_PATH)) {
@@ -161,8 +169,33 @@ export async function readConfig(): Promise<AgentOConfig> {
 
 /** Записывает конфиг AgentO, создаёт директорию при необходимости. */
 export async function writeConfig(config: AgentOConfig): Promise<void> {
-  await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  await writeJsonAtomic(CONFIG_PATH, config);
+  await withFileLock(CONFIG_PATH, () => writeJsonAtomic(CONFIG_PATH, config));
+}
+
+/** Hold the same document lock as mutations across a read/validation operation. */
+export async function withConfigSnapshot<T>(operation: (config: AgentOConfig) => Promise<T>): Promise<T> {
+  return withFileLock(CONFIG_PATH, async () => operation(await readConfig()));
+}
+
+/** Every production mutation reads the latest snapshot inside its document lock. */
+export async function mutateConfig<T>(
+  change: (config: AgentOConfig) => T | Promise<T>,
+): Promise<T> {
+  return withFileLock(CONFIG_PATH, async () => {
+    const config = await readConfig();
+    const before = JSON.stringify(config);
+    const result = await change(config);
+    if (JSON.stringify(config) !== before)
+      await writeJsonAtomic(CONFIG_PATH, AgentOConfigSchema.parse(config));
+    return result;
+  });
+}
+
+export async function updateSettings(patch: Partial<Settings>): Promise<Settings> {
+  return mutateConfig((config) => {
+    config.settings = SettingsSchema.parse({ ...config.settings, ...patch });
+    return config.settings;
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,16 +269,12 @@ export async function writeBackup(
   const dir = getBackupDir(agentId, scope, options.cwd);
   const backupPath = join(dir, `${scope}.bak.json`);
   if (existsSync(backupPath)) {
-    throw new Error(
-      `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`,
-    );
+    throw new ConfigConflictError({ message: `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`, target: { agentId, scope, cwd: options.cwd } });
   }
 
   // Backward-compatibility: block if a legacy backup also exists for project scope
   if (scope === 'project' && options.cwd && existsSync(getLegacyBackupPath(agentId, scope))) {
-    throw new Error(
-      `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`,
-    );
+    throw new ConfigConflictError({ message: `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`, target: { agentId, scope, cwd: options.cwd } });
   }
 
   const manifest: BackupManifest = {
@@ -270,13 +299,35 @@ export async function writeBackup(
     await writeJsonAtomicExclusive(backupPath, manifest);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      throw new Error(
-        `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`,
-      );
+      throw new ConfigConflictError({ message: `Active backup already exists for ${agentId} (${scope}). Run "agento restore -a ${agentId} -s ${scope}" before launching again.`, target: { agentId, scope, cwd: options.cwd } });
     }
     throw error;
   }
   return manifest.sessionId;
+}
+
+/** Identity of the selected manifest; its exact path stays with the parsed data. */
+export interface BackupEntry {
+  manifest: BackupManifest;
+  path: string;
+}
+
+/** Read the actual selected manifest and its location, including the legacy fallback. */
+export async function readBackupEntry(
+  agentId: string,
+  scope: LaunchScope,
+  cwd?: string,
+): Promise<BackupEntry | null> {
+  let backupPath = getBackupPath(agentId, scope, cwd);
+  if (!existsSync(backupPath) && scope === 'project' && cwd) {
+    backupPath = getLegacyBackupPath(agentId, scope);
+  }
+  if (!existsSync(backupPath)) return null;
+  const raw = await readFile(backupPath, 'utf-8');
+  return {
+    manifest: normalizeBackupManifest(JSON.parse(raw) as unknown, agentId, scope),
+    path: backupPath,
+  };
 }
 
 /** Читает бэкап конфига агента. Возвращает null если бэкап не существует. */
@@ -285,22 +336,7 @@ export async function readBackup(
   scope: LaunchScope,
   cwd?: string,
 ): Promise<BackupManifest | null> {
-  const backupPath = join(getBackupDir(agentId, scope, cwd), `${scope}.bak.json`);
-  if (existsSync(backupPath)) {
-    const raw = await readFile(backupPath, 'utf-8');
-    return normalizeBackupManifest(JSON.parse(raw) as unknown, agentId, scope);
-  }
-
-  // Backward-compatibility: fallback to legacy path for project scope
-  if (scope === 'project' && cwd) {
-    const legacyPath = getLegacyBackupPath(agentId, scope);
-    if (existsSync(legacyPath)) {
-      const raw = await readFile(legacyPath, 'utf-8');
-      return normalizeBackupManifest(JSON.parse(raw) as unknown, agentId, scope);
-    }
-  }
-
-  return null;
+  return (await readBackupEntry(agentId, scope, cwd))?.manifest ?? null;
 }
 
 /** Проверяет существование бэкапа. */
@@ -318,22 +354,14 @@ export function backupExists(agentId: string, scope: string, cwd?: string): bool
   return false;
 }
 
-/** Удаляет бэкап конфига агента. Не бросает ошибку если файл не существует. */
-export async function deleteBackup(agentId: string, scope: string, cwd?: string): Promise<void> {
-  const backupPath = join(getBackupDir(agentId, scope as LaunchScope, cwd), `${scope}.bak.json`);
+/** Delete only the selected path, never reselect or fall back to another backup.
+ * Production callers retain the entry read under withConfigOperation.
+ */
+export async function deleteBackup(entry: Pick<BackupEntry, 'path'>): Promise<void> {
   try {
-    await unlinkWithRetry(backupPath);
+    await unlinkWithRetry(entry.path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-
-  // Backward-compatibility: also try legacy path for project scope
-  if (scope === 'project' && cwd) {
-    try {
-      await unlinkWithRetry(getLegacyBackupPath(agentId, scope as LaunchScope));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
   }
 }
 

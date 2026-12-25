@@ -5,6 +5,11 @@
  * readability and location, active backups, and which agents are installed.
  * Read-only — it never fixes anything.
  */
+import { describeLocalError } from '../../config/errors.js';
+import { modelCatalogWarnings } from '../../config/model-catalog.js';
+import { createInterface } from 'node:readline/promises';
+import { inspectCompatibility, liveCompatibility, LIVE_LIMIT } from './compatibility-doctor.js';
+import { describePreviewLines } from '../../launcher/preview.js';
 import { Command } from 'commander';
 import { access, constants } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -48,9 +53,12 @@ async function collect(): Promise<DoctorReport> {
     const config = await readConfig();
     providers = config.providers.length;
     profiles = config.profiles.length;
+    for (const profile of config.profiles) {
+      for (const warning of modelCatalogWarnings(profile.models, config.providers)) console.warn(`Warning: ${warning}`);
+    }
   } catch (err) {
     configOk = false;
-    configError = err instanceof Error ? err.message : String(err);
+    configError = describeLocalError(err);
   }
 
   const ui = await readUiState();
@@ -117,8 +125,38 @@ export function createDoctorCommand(): Command {
   return new Command('doctor')
     .description('Print diagnostics for AgentO and installed agents')
     .option('--json', 'Output JSON')
-    .action(async (opts: { json?: boolean }) => {
+    .option('--profile <name>', 'Inspect a profile without launching')
+    .option('--agent <id>', 'Agent for profile compatibility')
+    .option('--live', 'Opt-in network checks; may incur charges')
+    .action(async (opts: { json?: boolean; profile?: string; agent?: string; live?: boolean }) => {
+      let secrets: string[] = [];
       try {
+        if (opts.profile || opts.agent || opts.live) {
+          if (!opts.profile || !opts.agent) throw new Error('Specify both --profile and --agent.');
+          const selection = await inspectCompatibility(opts.profile, opts.agent);
+          secrets = selection.secrets;
+          let checks;
+          if (opts.live) {
+            if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Live diagnostics require interactive confirmation. No request sent.');
+            console.error(`Provider: ${selection.preview.providerName} · Model: ${selection.preview.model}. Up to ${LIVE_LIMIT} requests (catalog, response, stream, tools); may incur charges. Ctrl+C cancels.`);
+            const rl = createInterface({ input: process.stdin, output: process.stderr });
+            try { if ((await rl.question('Send requests? [y/N] ')).trim().toLowerCase() !== 'y') return; }
+            finally { rl.close(); }
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            process.once('SIGINT', cancel);
+            try { checks = await liveCompatibility(selection, controller.signal); }
+            finally { process.removeListener('SIGINT', cancel); }
+          }
+          if (opts.json) console.log(JSON.stringify({ preview: selection.preview, ...(checks ? { checks } : {}) }, null, 2));
+          else {
+            for (const line of describePreviewLines(selection.preview)) console.log(line);
+            for (const warning of selection.preview.warnings) console.warn(warning);
+            for (const check of checks ?? []) console.log(`${check.check}: ${check.status} — ${check.detail}`);
+          }
+          process.exitCode = selection.preview.conflict || checks?.some(check => check.status === 'unavailable') ? 1 : 0;
+          return;
+        }
         const report = await collect();
         if (opts.json) {
           console.log(JSON.stringify(report, null, 2));
@@ -152,7 +190,7 @@ export function createDoctorCommand(): Command {
         process.exitCode = report.configOk ? 0 : 1;
         return;
       } catch (err) {
-        console.error('Error:', err instanceof Error ? err.message : String(err));
+        console.error('Error:', describeLocalError(err, secrets));
         process.exit(1);
       }
     });

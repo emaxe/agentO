@@ -121,18 +121,38 @@ describe('config store', () => {
   });
 
   it('deleteBackup removes backup file so backupExists returns false', async () => {
-    const { writeBackup, deleteBackup, backupExists } = await getStore();
+    const { writeBackup, deleteBackup, backupExists, readBackupEntry } = await getStore();
     await writeBackup('claude-code', 'global', {
       files: [{ path: '/home/user/.claude/settings.json', hadFile: true, content: { test: true } }],
     });
     expect(backupExists('claude-code', 'global')).toBe(true);
-    await deleteBackup('claude-code', 'global');
+    await deleteBackup((await readBackupEntry('claude-code', 'global'))!);
     expect(backupExists('claude-code', 'global')).toBe(false);
   });
 
   it('deleteBackup does not throw when backup does not exist', async () => {
-    const { deleteBackup } = await getStore();
-    await expect(deleteBackup('claude-code', 'global')).resolves.toBeUndefined();
+    const { deleteBackup, getBackupPath } = await getStore();
+    await expect(deleteBackup({ path: getBackupPath('claude-code', 'global') })).resolves.toBeUndefined();
+  });
+
+  it('deletes the exact selected manifest even when repeated; legacy requires explicit selection', async () => {
+    const { writeBackup, readBackupEntry, deleteBackup, getBackupPath } = await getStore();
+    const { readFile } = await import('node:fs/promises');
+    const cwd = join(testDir, 'project');
+    await writeBackup('codex', 'project', { cwd, sessionId: 'addressed', files: [] });
+    await writeBackup('codex', 'project', { sessionId: 'legacy', files: [] });
+    const selected = (await readBackupEntry('codex', 'project', cwd))!;
+    const legacy = getBackupPath('codex', 'project');
+    const before = await readFile(legacy);
+    expect(selected.manifest.sessionId).toBe('addressed');
+    await deleteBackup(selected);
+    await deleteBackup(selected);
+    expect(await readFile(legacy)).toEqual(before);
+    const fallback = (await readBackupEntry('codex', 'project', cwd))!;
+    expect(fallback.path).toBe(legacy);
+    expect(fallback.manifest.sessionId).toBe('legacy');
+    await deleteBackup(fallback);
+    expect(await readBackupEntry('codex', 'project', cwd)).toBeNull();
   });
 
   it('readBackup normalizes legacy raw backups to v2-like manifests', async () => {
@@ -177,7 +197,7 @@ describe('config store', () => {
   });
 
   it('writeBackup creates per-cwd nested backup for project scope', async () => {
-    const { writeBackup, readBackup, backupExists, deleteBackup } = await getStore();
+    const { writeBackup, readBackup, backupExists, deleteBackup, readBackupEntry } = await getStore();
     const cwd = '/some/project';
     const content = { model: 'test-model' };
     await writeBackup('qwen', 'project', {
@@ -191,7 +211,7 @@ describe('config store', () => {
     const backup = await readBackup('qwen', 'project', cwd);
     expect(backup).toMatchObject({ agentId: 'qwen', scope: 'project', cwd });
 
-    await deleteBackup('qwen', 'project', cwd);
+    await deleteBackup((await readBackupEntry('qwen', 'project', cwd))!);
     expect(backupExists('qwen', 'project', cwd)).toBe(false);
   });
 

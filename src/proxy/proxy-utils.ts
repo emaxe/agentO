@@ -119,3 +119,46 @@ export function stopServer(
   });
   return Promise.race([closed, timedOut]).finally(() => clearTimeout(timer));
 }
+
+/** Shared buffered request framing, independent of the wire translation. */
+export async function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+  return Buffer.concat(chunks);
+}
+export function isJsonRequest(req: http.IncomingMessage): boolean {
+  const type = req.headers['content-type'] ?? '';
+  return typeof type === 'string' && type.includes('application/json');
+}
+
+/** The socket decoder handles split UTF-8; framing handles split LF/CRLF separators. */
+export function readSseBlocks(stream: http.IncomingMessage, emit: (block: string) => void, finish: () => void): void {
+  stream.setEncoding('utf8');
+  let pending = '';
+  stream.on('data', (chunk: string) => {
+    pending += chunk;
+    const blocks = pending.split(/\r?\n\r?\n/);
+    pending = blocks.pop() ?? '';
+    for (const block of blocks) emit(block);
+  });
+  stream.on('end', () => {
+    if (pending.trim()) emit(pending);
+    pending = '';
+    finish();
+  });
+}
+
+/** Claude translation consumes one JSON event per block, not the bridge's multi-event form. */
+export function firstSseEvent(block: string): Record<string, unknown>[] {
+  for (const line of block.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trimStart();
+    if (payload === '[DONE]') return [];
+    try {
+      const value: unknown = JSON.parse(payload);
+      return value && typeof value === 'object' && !Array.isArray(value) ? [value as Record<string, unknown>] : [];
+    } catch { return []; }
+  }
+  return [];
+}

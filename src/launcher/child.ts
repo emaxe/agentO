@@ -1,8 +1,7 @@
-import { constants } from 'node:os';
 import type { AgentAdapter, LaunchScope } from '../adapters/base.js';
 import type { Profile, Provider } from '../config/schema.js';
-import { spawnCommand } from '../platform/spawn.js';
-import { forwardSignals } from './signal-forwarding.js';
+import { runPreparedSession, sessionExitCode, waitForAgent } from './session.js';
+import { describeLocalError, diagnosticSecrets, localErrorAction } from '../config/errors.js';
 import { prepareLaunchTransaction, type ExecRequest } from './transaction.js';
 
 export interface ChildLaunchOptions {
@@ -13,6 +12,7 @@ export interface ChildLaunchOptions {
   command: string;
   args?: string[];
   cwd?: string;
+  confirmation?: import('./launch-plan.js').LaunchConfirmation;
   /** Signal-handling flavour; defaults to `process.platform`. Exists for tests. */
   platform?: NodeJS.Platform;
   /** Clock for the Windows double-interrupt window; defaults to `Date.now`. Exists for tests. */
@@ -47,54 +47,17 @@ export async function launchChild(options: ChildLaunchOptions): Promise<number> 
     console.warn(`Warning: ${warning}`);
   }
 
-  return new Promise<number>((resolve) => {
-    const child = spawnCommand(execReq.command, execReq.args, {
-      stdio: 'inherit',
-      cwd: options.cwd ?? process.cwd(),
-      shell: false,
-      env: execReq.env,
-    });
-
-    // Forwarding only touches the process; the agent's `exit` event drives cleanup.
-    const forwarding = forwardSignals(child, {
-      ...(options.platform !== undefined ? { platform: options.platform } : {}),
-      ...(options.now !== undefined ? { now: options.now } : {}),
-    });
-    let settled = false;
-
-    /**
-     * Restores the agent config exactly once, then hands control back.
-     *
-     * Both the signal path and the exit path used to call `cleanup()`, so a
-     * Ctrl-C restored the config while the agent was still running and free to
-     * write to it — and then the agent's own exit event restored it a second
-     * time. Everything funnels through here now, and only the first caller wins.
-     */
-    const settle = (finalize: () => void): void => {
-      if (settled) return;
-      settled = true;
-      forwarding.dispose();
-      cleanup().catch(console.error).finally(finalize);
-    };
-
-    child.on('exit', (code, signal) => {
-      settle(() => {
-        if (forwarding.wasSignalled()) {
-          process.exit(1);
-          return;
-        }
-        // A crash caused by a signal must not look like a successful run. Use
-        // the shell convention (128 + signal number) when Node gives no code.
-        resolve(code ?? (signal ? 128 + (constants.signals[signal] ?? 1) : 1));
-      });
-    });
-
-    child.on('error', (err) => {
-      settle(() => {
-        console.error(`Failed to launch ${execReq.command}:`, err.message);
-        // Match independent mode: a missing command is 127, not a generic 1.
-        resolve((err as NodeJS.ErrnoException).code === 'ENOENT' ? 127 : 1);
-      });
-    });
-  });
+  const request = { ...execReq, cleanup };
+  const outcome = await runPreparedSession(request, () => waitForAgent(request, options.cwd ?? process.cwd(), {
+    platform: options.platform, now: options.now,
+  }));
+  const secrets = diagnosticSecrets(request.env);
+  if (outcome.error !== undefined) {
+    console.error('Failed to launch ' + execReq.command + ':', describeLocalError(outcome.error, secrets));
+    const action = localErrorAction(outcome.error);
+    if (action) console.error(action);
+  }
+  if (outcome.cleanupError !== undefined) console.error('Error: launch cleanup failed:', describeLocalError(outcome.cleanupError, secrets), 'Use agento restore if a backup remains.');
+  if (outcome.signalled) process.exit(1);
+  return sessionExitCode(outcome, true);
 }

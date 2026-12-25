@@ -117,6 +117,7 @@ async function enterModelSelection(
   for (let i = 0; i < 5; i++) {
     stdin.write('\t');
     await new Promise((r) => setTimeout(r, 40));
+    if (i===1) { stdin.write('fixture-catalog-key'); await settle(); }
   }
   stdin.write('\r'); // run the API test
   await poll(lastFrame, (f) => f.includes('✓ OK'), 'API test succeeded');
@@ -318,4 +319,76 @@ describe('ProviderForm draft and write recovery', () => {
     expect(onSubmit.mock.calls[1]).toEqual(onSubmit.mock.calls[0]);
     ui.unmount();
   });
+});
+
+describe('provider catalog request ownership', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('deduplicates Enter and ignores the old URL response after a new catalog loads', async () => {
+    const pending: Array<(value: unknown) => void> = [];
+    const fetchFixture = vi.fn((_url: string) => new Promise(resolve => pending.push(resolve)));
+    vi.stubGlobal('fetch', fetchFixture);
+    const provider = { ...existingProvider, baseUrl: 'https://example.test/v1' };
+    const ui = render(<ProviderForm provider={provider} providers={[provider]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    await settle(); await tabs(ui.stdin, 5);
+    ui.stdin.write('\r'); ui.stdin.write('\r');
+    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledOnce());
+    ui.stdin.write('\u001b[A'); await settle();
+    ui.stdin.write('\u001b[A'); await settle();
+    ui.stdin.write('/new'); await settle();
+    // The previous API key must not travel to a changed endpoint.
+    ui.stdin.write('\u001b[A'); await settle();
+    ui.stdin.write('fixture-new-key'); await settle();
+    await tabs(ui.stdin, 3);
+    ui.stdin.write('\r'); ui.stdin.write('\r');
+    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(2));
+    expect(String(fetchFixture.mock.calls[0]?.[0])).toContain('/v1/models');
+    expect(String(fetchFixture.mock.calls[1]?.[0])).toContain('/v1/new/models');
+    const reply = (id: string) => ({ ok: true, status: 200, text: async () => JSON.stringify({ data: [{ id }] }) });
+    pending[1]!(reply('new-model'));
+    await poll(ui.lastFrame, f => f.includes('✓ OK'), 'second catalog');
+    pending[0]!(reply('obsolete-model'));
+    await settle(); ui.stdin.write('\t'); await settle(); ui.stdin.write('\r');
+    const frame = await poll(ui.lastFrame, f => f.includes('Select Models'), 'new catalog shown');
+    expect(frame).toContain('new-model');
+    expect(frame).not.toContain('obsolete-model');
+    expect(fetchFixture).toHaveBeenCalledTimes(2);
+  });
+});
+
+it('opens presets without network, selecting a new service clears existing key', async () => {
+  const onDraftChange=vi.fn();
+  const ui=render(<ProviderForm providers={[]} onSubmit={vi.fn()} onCancel={vi.fn()} onDraftChange={onDraftChange}
+    initialDraft={{name:'Fixture',type:'openai-compatible',apiKey:'fixture-original-key',baseUrl:'http://127.0.0.1:12345/v1',customApiModes:null,models:[]}} />);
+  await settle();
+  ui.stdin.write('\t'); await settle();
+  ui.stdin.write('\u0010');
+  await poll(ui.lastFrame,frame=>frame.includes('Service / region'),'preset picker');
+  await settle();
+  ui.stdin.write('\r');
+  await settle();
+  expect(onDraftChange.mock.calls.at(-1)?.[0]).toMatchObject({name:'OpenAI',apiKey:'',baseUrl:''});
+  ui.unmount();
+});
+
+describe('nine preset editor destinations',()=>{
+  it.each([
+    'DeepSeek','DashScope (Singapore)','DashScope (Beijing)','DashScope (Virginia)','DashScope (Hong Kong)',
+    'Moonshot (International)','Moonshot (China)','Ollama Cloud','LM Studio (token auth)',
+  ])('%s: selecting in editor clears old key, cancel writes nothing',async name=>{
+    const {PROVIDER_PRESETS}=await import('../../config/defaults.js');
+    const index=PROVIDER_PRESETS.findIndex(p=>p.name===name),preset=PROVIDER_PRESETS[index]!;
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    const onDraftChange=vi.fn(),onSubmit=vi.fn(),onCancel=vi.fn();
+    const provider={...existingProvider,baseUrl:'https://fixture.test/v1'};
+    const ui=render(<ProviderForm provider={provider} providers={[provider]} onSubmit={onSubmit} onCancel={onCancel} onDraftChange={onDraftChange}/>);
+    try {
+      await settle();ui.stdin.write('\t');await settle();ui.stdin.write('\u0010');await settle();
+      for(let i=0;i<index;i++){ui.stdin.write('\u001b[B');await new Promise(r=>setTimeout(r,35));}
+      await settle();ui.stdin.write('\r');await settle();
+      expect(onDraftChange.mock.calls.at(-1)?.[0]).toMatchObject({name,type:preset.type,baseUrl:preset.baseUrl,apiKey:''});
+      expect(fetch).not.toHaveBeenCalled();
+      ui.stdin.write('\u001b');await settle();ui.stdin.write('y');await settle();
+      expect(onCancel).toHaveBeenCalled();expect(onSubmit).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
+    } finally {ui.unmount();vi.unstubAllGlobals();}
+  },10000);
 });

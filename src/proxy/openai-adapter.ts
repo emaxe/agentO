@@ -404,6 +404,8 @@ export interface StreamState {
   initialized: boolean;
   currentBlockType: 'text' | 'tool_use' | null;
   currentBlockIndex: number | null;
+  finished: boolean;
+  pendingText: string;
   toolCalls: Map<
     number,
     { id: string; name: string; arguments: string; blockIndex: number | null }
@@ -423,6 +425,8 @@ export function createStreamState(id: string, model: string): StreamState {
     initialized: false,
     currentBlockType: null,
     currentBlockIndex: null,
+    finished: false,
+    pendingText: '',
     toolCalls: new Map(),
     nextBlockIndex: 0,
     outputTokens: 0,
@@ -451,6 +455,7 @@ export function convertStreamChunk(
     }
     return [];
   }
+  if (state.finished) return [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
   const delta = isRecord(choice.delta) ? choice.delta : {};
   const finishReason = typeof choice.finish_reason === 'string' ? choice.finish_reason : null;
@@ -474,7 +479,10 @@ export function convertStreamChunk(
   }
 
   const content = delta.content;
-  if (typeof content === 'string' && content !== '') {
+  if (typeof content === 'string' && content !== '' && state.currentBlockType === 'tool_use') {
+    state.pendingText += content;
+    state.outputTokens += 1;
+  } else if (typeof content === 'string' && content !== '') {
     if (state.currentBlockType !== 'text') {
       if (state.currentBlockType !== null && state.currentBlockIndex !== null) {
         events.push({ type: 'content_block_stop', index: state.currentBlockIndex });
@@ -515,7 +523,9 @@ export function convertStreamChunk(
         };
         state.toolCalls.set(idx, call);
       }
-      if (call.blockIndex === null) {
+      // Anthropic blocks must finish in sequence. Keep the first tool live and
+      // buffer interleaved secondary tools until the finish frame.
+      if (call.blockIndex === null && state.currentBlockType !== 'tool_use') {
         if (state.currentBlockType !== null && state.currentBlockIndex !== null) {
           events.push({ type: 'content_block_stop', index: state.currentBlockIndex });
         }
@@ -531,9 +541,9 @@ export function convertStreamChunk(
       }
       const fn = isRecord(tc.function) ? tc.function : {};
       const argDelta = typeof fn.arguments === 'string' ? fn.arguments : undefined;
-      if (argDelta !== undefined && argDelta !== '' && call.blockIndex !== null) {
+      if (argDelta !== undefined && argDelta !== '') {
         call.arguments += argDelta;
-        events.push({
+        if (call.blockIndex !== null) events.push({
           type: 'content_block_delta',
           index: call.blockIndex,
           delta: { type: 'input_json_delta', partial_json: argDelta },
@@ -558,6 +568,22 @@ export function convertStreamChunk(
       state.currentBlockType = null;
       state.currentBlockIndex = null;
     }
+    for (const call of state.toolCalls.values()) {
+      if (call.blockIndex !== null) continue;
+      const index = state.nextBlockIndex++;
+      call.blockIndex = index;
+      events.push({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: call.id, name: call.name, input: {} } });
+      if (call.arguments) events.push({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: call.arguments } });
+      events.push({ type: 'content_block_stop', index });
+    }
+    if (state.pendingText) {
+      const index = state.nextBlockIndex++;
+      events.push({ type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index, delta: { type: 'text_delta', text: state.pendingText } },
+        { type: 'content_block_stop', index });
+      state.pendingText = '';
+    }
+    state.finished = true;
     const stopReason = mapFinishReason(finishReason);
     events.push({
       type: 'message_delta',

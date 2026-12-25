@@ -159,7 +159,6 @@ export const AgentIdSchema = z.enum([
   'kimi',
   'hermes',
   'hermes-desktop',
-  'agy',
 ]);
 export type AgentId = z.infer<typeof AgentIdSchema>;
 

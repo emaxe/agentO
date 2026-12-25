@@ -1,9 +1,11 @@
 import type { AgentAdapter } from '../adapters/base.js';
 import { unlinkWithRetry } from './atomic-write.js';
 import type { LaunchScope } from './schema.js';
-import type { BackupManifest, BackupManifestFile } from './store.js';
-import { deleteBackup, readBackup } from './store.js';
-import { withConfigOperation } from './config-operation.js';
+import type { BackupEntry, BackupManifest, BackupManifestFile } from './store.js';
+import { deleteBackup, readBackupEntry } from './store.js';
+import { isProcessAlive } from '../platform/process-alive.js';
+import { findConfigConflict, withConfigOperation } from './config-operation.js';
+import { ConfigConflictError } from './errors.js';
 
 function missingFile(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
@@ -90,16 +92,57 @@ export async function restoreBackupManifest(
  *
  * @returns `true` when a backup existed and was restored, `false` otherwise.
  */
+/** Foreign live owner is authoritative; the current launcher may recover its own failed cleanup. */
+export function assertBackupOwnerStopped(manifest: BackupManifest): void {
+  const pid = manifest.pid;
+  if (pid !== undefined && Number.isInteger(pid) && pid > 0 && pid !== process.pid && isProcessAlive(pid)) {
+    throw new Error(`Backup owner PID ${pid} is still running. Stop the agent before restoring; no files changed.`);
+  }
+}
+
+/**
+ * Restore only the entry selected (and owner checked) by the caller.
+ * Caller holds withConfigOperation throughout selection, validation and deletion.
+ */
+export async function restoreSelectedBackup(
+  adapter: AgentAdapter,
+  selected: BackupEntry,
+  scope: LaunchScope,
+  cwd?: string,
+  additionalPaths: string[] = [],
+): Promise<void> {
+  const { manifest } = selected;
+  // Check the entire manifest before any restore, not one file at a time.
+  // Legacy records have no path; single-file writeConfig also resolves its
+  // target through the adapter rather than necessarily using file.path.
+  const restoreCwd = cwd ?? manifest.cwd;
+  const files = manifest.files.map(file => ({
+    path: file.path || adapter.configPaths(restoreCwd)[scope],
+  }));
+  if (!adapter.restoreConfigFile && manifest.files.length === 1 && manifest.files[0].hadFile) {
+    files.push({ path: adapter.configPaths(restoreCwd)[scope] });
+  }
+  const conflict = await findConfigConflict(
+    [...files, ...additionalPaths.map(path => ({ path }))],
+    adapter.id,
+    selected.path,
+  );
+  if (conflict) throw new ConfigConflictError(conflict);
+
+  await restoreBackupManifest(adapter, manifest, scope, cwd);
+  await deleteBackup(selected);
+}
+
 export async function restoreBackupForAgent(
   adapter: AgentAdapter,
   scope: LaunchScope,
   cwd?: string,
 ): Promise<boolean> {
   return withConfigOperation(async () => {
-    const manifest = await readBackup(adapter.id, scope, cwd);
-    if (!manifest) return false;
-    await restoreBackupManifest(adapter, manifest, scope, cwd);
-    await deleteBackup(adapter.id, scope, cwd);
+    const selected = await readBackupEntry(adapter.id, scope, cwd);
+    if (!selected) return false;
+    assertBackupOwnerStopped(selected.manifest);
+    await restoreSelectedBackup(adapter, selected, scope, cwd);
     return true;
   });
 }

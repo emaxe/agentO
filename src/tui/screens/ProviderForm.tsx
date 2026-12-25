@@ -1,14 +1,19 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { PROVIDER_PRESETS } from '../../config/defaults.js';
+import { SelectList } from '../components/SelectList.js';
 import { Box, Text } from 'ink';
 import { DiscardChanges } from '../components/DiscardChanges.js';
 import { useViewport } from '../use-terminal-size.js';
-import TextInput from 'ink-text-input';
 import { sanitizeFieldValue } from '../sanitize-field-value.js';
 import { useKeyInput } from '../use-key-input.js';
 import type { Provider, ModelConfig, ProviderType } from '../../config/schema.js';
 import { capabilityMarker, PROVIDER_TYPES } from '../../config/schema.js';
-import { validateProvider } from '../../config/validation.js';
-import { isOpenAICompatible, resolveModelsBaseUrl, fetchProviderModels } from '../provider-api.js';
+import { validateProvider, validateProviderConnection } from '../../config/validation.js';
+import { isOpenAICompatible } from '../provider-api.js';
+import { useProviderCatalog } from '../hooks/useProviderCatalog.js';
+import { ConnectionFieldValue, ConnectionTypeHint, ConnectionModes } from '../components/ProviderConnectionFields.js';
+import { ProviderCatalogSelection } from '../components/ProviderCatalogSelection.js';
+import { ProviderModelsEditor } from '../components/ProviderModelsEditor.js';
 import { mapRussianLayout } from '../keyboard-layout.js';
 
 /** All possible field names, including conditional API-test fields. */
@@ -27,7 +32,7 @@ type FieldName =
 type StringField = 'name' | 'apiKey' | 'baseUrl';
 
 /** Active screen within the provider form. */
-type SubMode = 'form' | 'models' | 'model-selection';
+type SubMode = 'form' | 'models' | 'model-selection' | 'presets';
 
 export interface ProviderDraft {
   name: string;
@@ -49,6 +54,7 @@ const INITIAL_FORM: ProviderDraft = {
 
 interface ProviderFormProps {
   provider?: Provider;
+  connectionOnly?: boolean;
   initialDraft?: ProviderDraft;
   onDraftChange?: (draft: ProviderDraft) => void;
   providers: Provider[];
@@ -89,6 +95,7 @@ function labelFor(f: FieldName): string {
 
 export function ProviderForm({
   provider,
+  connectionOnly = false,
   initialDraft,
   onDraftChange,
   providers,
@@ -123,6 +130,7 @@ export function ProviderForm({
     onDraftChange?.(form);
   }, [form, onDraftChange]);
   const [activeFieldIndex, setActiveFieldIndex] = useState(0);
+  const [presetIndex,setPresetIndex] = useState(0);
   const [subMode, setSubMode] = useState<SubMode>('form');
   const [modelsListIndex, setModelsListIndex] = useState(0);
   const [modelsEditingIndex, setModelsEditingIndex] = useState<number | null>(null);
@@ -130,12 +138,8 @@ export function ProviderForm({
   const [modelsNewValue, setModelsNewValue] = useState('');
   const [status, setStatus] = useState('');
 
-  // --- API test state ---
-  const [apiTestStatus, setApiTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>(
-    'idle',
-  );
-  const [apiTestError, setApiTestError] = useState('');
-  const [cachedModels, setCachedModels] = useState<string[]>([]);
+  const { status: apiTestStatus, error: apiTestError, models: cachedModels, load: doTest, invalidate: invalidateCatalog } =
+    useProviderCatalog(form.type, form.baseUrl, form.apiKey, form.customApiModes);
 
   // --- Model-selection sub-mode state ---
   const [modelSelectionCursor, setModelSelectionCursor] = useState(0);
@@ -146,15 +150,6 @@ export function ProviderForm({
   const filteredModels = useMemo(
     () => cachedModels.filter((m) => m.toLowerCase().includes(modelFilter.toLowerCase())),
     [cachedModels, modelFilter],
-  );
-
-  /** Ref to the in-flight AbortController so we can cancel stale requests. */
-  const abortControllerRef = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      abortControllerRef.current?.abort();
-    },
-    [],
   );
 
   /** Snapshot of the form as it was when opened; used to detect unsaved edits. */
@@ -171,14 +166,6 @@ export function ProviderForm({
     }
   }, [form.type]);
 
-  // Reset API-test state whenever credentials or type change.
-  useEffect(() => {
-    abortControllerRef.current?.abort();
-    setApiTestStatus('idle');
-    setApiTestError('');
-    setCachedModels([]);
-  }, [form.apiKey, form.baseUrl, form.type]);
-
   /**
    * Dynamically computed field list.
    * - `customApiModes` shown only for custom-api type.
@@ -188,6 +175,7 @@ export function ProviderForm({
   const fields: FieldName[] = useMemo(() => {
     const f: FieldName[] = ['name', 'type', 'apiKey', 'baseUrl'];
     if (form.type === 'custom-api') f.push('customApiModes');
+    if (connectionOnly) return [...f, 'save'];
     f.push('models');
     if (isOpenAICompatible(form.type)) {
       f.push('apiTest');
@@ -195,7 +183,7 @@ export function ProviderForm({
     }
     f.push('save');
     return f;
-  }, [form.type, apiTestStatus]);
+  }, [form.type, apiTestStatus, connectionOnly]);
 
   // Clamp cursor to valid range whenever the fields array shrinks.
   useEffect(() => {
@@ -203,32 +191,6 @@ export function ProviderForm({
   }, [fields.length]);
 
   const activeField: FieldName = fields[activeFieldIndex] ?? 'name';
-
-  /** Loads the optional /models catalog; this does not test generation. */
-  const doTest = useCallback(async () => {
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setApiTestStatus('testing');
-    setApiTestError('');
-
-    const result = await fetchProviderModels(
-      resolveModelsBaseUrl(form.type, form.baseUrl),
-      form.apiKey,
-      controller.signal,
-    );
-
-    if (controller.signal.aborted) return;
-
-    if (result.ok) {
-      setCachedModels(result.models);
-      setApiTestStatus('success');
-    } else {
-      setApiTestError(result.error);
-      setApiTestStatus('error');
-    }
-  }, [form.type, form.baseUrl, form.apiKey]);
 
   /**
    * Writes a text field through the shared sanitizer.
@@ -238,9 +200,13 @@ export function ProviderForm({
    * the user meant, and it keeps the value usable in an `Authorization` header.
    */
   const updateTextField = useCallback((field: StringField, value: string) => {
+    if (field !== 'name') invalidateCatalog();
     const normalized = field === 'apiKey' ? mapRussianLayout(value) : value;
-    setForm((f) => ({ ...f, [field]: sanitizeFieldValue(normalized) }));
-  }, []);
+    setForm((f) => {
+      const sanitized=sanitizeFieldValue(normalized);
+      return {...f,[field]:sanitized,...(field==='baseUrl' && sanitized!==f.baseUrl?{apiKey:''}:{})};
+    });
+  }, [invalidateCatalog]);
 
   const isDirty = useCallback(
     (): boolean => JSON.stringify(form) !== initialSnapshot.current,
@@ -251,7 +217,7 @@ export function ProviderForm({
     if (savingRef.current) return;
     const models = form.models.map((m) => ({ ...m, name: m.name.trim() })).filter((m) => m.name);
     try {
-      validateProvider(
+      (connectionOnly ? validateProviderConnection : validateProvider)(
         {
           name: form.name,
           type: form.type,
@@ -294,11 +260,24 @@ export function ProviderForm({
       savingRef.current = false;
       setSaving(false);
     }
-  }, [fields, form, providers, provider, onSubmit]);
+  }, [fields, form, providers, provider, onSubmit, connectionOnly]);
 
   useKeyInput(
     (input, key) => {
       if (savingRef.current || confirmDiscard) return;
+      if (subMode==='presets') {
+        if (key.escape) setSubMode('form');
+        else if (key.upArrow) setPresetIndex(i=>Math.max(0,i-1));
+        else if (key.downArrow) setPresetIndex(i=>Math.min(PROVIDER_PRESETS.length-1,i+1));
+        else if (key.return) {
+          const preset=PROVIDER_PRESETS[presetIndex]!;
+          invalidateCatalog();
+          setForm(f=>({...f,name:preset.name==='Custom endpoint'?f.name:preset.name,type:preset.type,baseUrl:preset.baseUrl??'',apiKey:'',customApiModes:null}));
+          setShowKey(false);setActiveFieldIndex(2);setSubMode('form');
+        }
+        return;
+      }
+      if (subMode==='form' && activeField==='type' && key.ctrl && input==='p') { setPresetIndex(0);setSubMode('presets');return; }
       if (activeField === 'apiKey' && key.ctrl && input === 'r') {
         setShowKey((v) => !v);
         return;
@@ -502,7 +481,7 @@ export function ProviderForm({
         if (input === 'o') {
           setForm((f) =>
             f.customApiModes
-              ? { ...f, customApiModes: { ...f.customApiModes, openai: !f.customApiModes.openai } }
+              ? { ...f, apiKey:'', customApiModes: { ...f.customApiModes, openai: !f.customApiModes.openai } }
               : f,
           );
           return;
@@ -512,6 +491,7 @@ export function ProviderForm({
             f.customApiModes
               ? {
                   ...f,
+                  apiKey:'',
                   customApiModes: { ...f.customApiModes, anthropic: !f.customApiModes.anthropic },
                 }
               : f,
@@ -523,6 +503,7 @@ export function ProviderForm({
             f.customApiModes
               ? {
                   ...f,
+                  apiKey:'',
                   customApiModes: { ...f.customApiModes, responses: !f.customApiModes.responses },
                 }
               : f,
@@ -546,7 +527,8 @@ export function ProviderForm({
           const nextIndex = key.leftArrow
             ? (currentIndex - 1 + PROVIDER_TYPES.length) % PROVIDER_TYPES.length
             : (currentIndex + 1) % PROVIDER_TYPES.length;
-          setForm((f) => ({ ...f, type: PROVIDER_TYPES[nextIndex]! }));
+          invalidateCatalog();
+          setForm((f) => ({ ...f, apiKey:'', type: PROVIDER_TYPES[nextIndex]! }));
           return;
         }
       }
@@ -564,159 +546,28 @@ export function ProviderForm({
     return <DiscardChanges onKeep={() => setConfirmDiscard(false)} onDiscard={onCancel} />;
   }
 
-  // --- model-selection sub-mode render ---
-  if (subMode === 'model-selection') {
-    const cursor = Math.min(modelSelectionCursor, Math.max(0, filteredModels.length - 1));
-    const total = filteredModels.length;
-    const viewStart = Math.max(
-      0,
-      Math.min(cursor - Math.floor(MODEL_VIEWPORT / 2), total - MODEL_VIEWPORT),
-    );
-    const viewEnd = Math.min(total, viewStart + MODEL_VIEWPORT);
-    const visibleModels = filteredModels.slice(viewStart, viewEnd);
+  if (subMode === 'presets') return <SelectList title="Service / region" items={PROVIDER_PRESETS} selected={presetIndex}
+    renderItem={(preset,_i,active)=><Text color={active?'green':undefined} wrap="truncate-end">{active?'▶ ':'  '}{preset.name} · {preset.detail}</Text>}
+    hint="Enter choose (clears API key) · Esc cancel" />;
+  if (subMode === 'model-selection') return <ProviderCatalogSelection
+    models={form.models} cachedModels={cachedModels} filteredModels={filteredModels}
+    modelSelectionCursor={modelSelectionCursor} modelSelectionSelected={modelSelectionSelected}
+    modelFilter={modelFilter} viewport={MODEL_VIEWPORT} />;
 
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text bold>Select Models</Text>
-        <Text dimColor>
-          type: filter | Backspace: edit | ↑↓: navigate Space: toggle Enter: add Esc: back
-        </Text>
-        <Text dimColor>
-          Selected: {modelSelectionSelected.size} [{cursor + 1}/{total}]
-          {modelFilter ? `  Filter: "${modelFilter}" of ${cachedModels.length}` : ''}
-        </Text>
-        <Box flexDirection="column" marginTop={1} paddingLeft={2}>
-          {total === 0 && <Text dimColor>(no models match the filter)</Text>}
-          {viewStart > 0 && <Text dimColor> ↑ {viewStart} more</Text>}
-          {visibleModels.map((modelId, relIdx) => {
-            const idx = viewStart + relIdx;
-            const isCursor = idx === cursor;
-            const isChecked = modelSelectionSelected.has(modelId);
-            const alreadyAdded = form.models.some((m) => m.name === modelId);
-            return (
-              <Box key={modelId}>
-                <Text color={isCursor ? 'cyan' : undefined}>{isCursor ? '▶ ' : '  '}</Text>
-                <Text dimColor={alreadyAdded}>
-                  [{isChecked ? 'x' : ' '}] {modelId}
-                  {alreadyAdded ? ' (already added)' : ''}
-                </Text>
-              </Box>
-            );
-          })}
-          {viewEnd < total && <Text dimColor> ↓ {total - viewEnd} more</Text>}
-        </Box>
-      </Box>
-    );
-  }
-
-  // --- models sub-mode render ---
-  if (subMode === 'models') {
-    const inEdit = modelsEditingIndex !== null || modelsAddingNew;
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text bold>Edit Models</Text>
-        <Text dimColor>[iva]: image / video / audio; - means disabled</Text>
-        <Text dimColor>
-          {inEdit
-            ? 'Enter: save  Esc: cancel'
-            : '↑↓: navigate  Enter: edit/add  i/v/a: toggle caps  d: delete  Esc: back'}
-        </Text>
-        <Box flexDirection="column" marginTop={1} paddingLeft={2}>
-          {form.models.length === 0 && !modelsAddingNew && <Text dimColor>(no models)</Text>}
-          {(() => {
-            const anchor = Math.min(modelsListIndex, Math.max(0, form.models.length - 1));
-            const start = Math.max(
-              0,
-              Math.min(
-                anchor - Math.floor(MODEL_EDIT_VIEWPORT / 2),
-                form.models.length - MODEL_EDIT_VIEWPORT,
-              ),
-            );
-            const end = Math.min(form.models.length, start + MODEL_EDIT_VIEWPORT);
-            return (
-              <>
-                {start > 0 && <Text dimColor> ↑ {start} more</Text>}
-                {form.models.slice(start, end).map((model, rel) => {
-                  const idx = start + rel;
-                  return (
-                    <Box key={idx}>
-                      <Text color="cyan">{modelsListIndex === idx && !inEdit ? '▶ ' : '  '}</Text>
-                      {modelsEditingIndex === idx ? (
-                        <TextInput
-                          value={modelDraft}
-                          focus
-                          onChange={(v) => setModelDraft(sanitizeFieldValue(v))}
-                          onSubmit={() => {
-                            if (!modelDraft.trim()) return;
-                            setForm((f) => ({
-                              ...f,
-                              models: f.models.map((m, j) =>
-                                j === idx ? { ...m, name: modelDraft.trim() } : m,
-                              ),
-                            }));
-                            setModelsEditingIndex(null);
-                          }}
-                        />
-                      ) : (
-                        <Text>
-                          <Text color="gray">{capabilityMarker(model.capabilities)} </Text>
-                          {model.name}
-                        </Text>
-                      )}
-                    </Box>
-                  );
-                })}
-                {end < form.models.length && (
-                  <Text dimColor> ↓ {form.models.length - end} more</Text>
-                )}
-              </>
-            );
-          })()}
-          {modelsAddingNew && (
-            <Box>
-              <Text color="green">+ </Text>
-              <TextInput
-                value={modelsNewValue}
-                focus
-                onChange={(v) => setModelsNewValue(sanitizeFieldValue(v))}
-                onSubmit={() => {
-                  const trimmed = modelsNewValue.trim();
-                  if (trimmed)
-                    setForm((f) => ({
-                      ...f,
-                      models: [
-                        ...f.models,
-                        {
-                          name: trimmed,
-                          capabilities: { image: true, video: false, audio: false },
-                        },
-                      ],
-                    }));
-                  setModelsAddingNew(false);
-                  setModelsNewValue('');
-                }}
-              />
-            </Box>
-          )}
-          {!modelsAddingNew && (
-            <Text
-              color={modelsListIndex === form.models.length ? 'green' : 'cyan'}
-              dimColor={modelsListIndex !== form.models.length}
-            >
-              {modelsListIndex === form.models.length ? '▶ ' : '  '}[+ add model]
-            </Text>
-          )}
-        </Box>
-      </Box>
-    );
-  }
+  if (subMode === 'models') return <ProviderModelsEditor
+    models={form.models} modelsEditingIndex={modelsEditingIndex} modelsAddingNew={modelsAddingNew}
+    modelsListIndex={modelsListIndex} modelDraft={modelDraft} modelsNewValue={modelsNewValue}
+    setModelDraft={setModelDraft} setModelsEditingIndex={setModelsEditingIndex}
+    setModelsAddingNew={setModelsAddingNew} setModelsNewValue={setModelsNewValue}
+    updateModels={update => setForm(f => ({ ...f, models: update(f.models) }))}
+    viewport={MODEL_EDIT_VIEWPORT} />;
 
   // --- form sub-mode render ---
   const hint =
     activeField === 'models'
       ? 'Enter: edit models  Tab: next field  Esc: cancel'
       : activeField === 'save'
-        ? 'Enter: save provider  Esc: cancel  Tab: navigate'
+        ? connectionOnly ? 'Enter: apply connection | Esc: cancel | Tab: navigate' : 'Enter: save provider  Esc: cancel  Tab: navigate'
         : activeField === 'customApiModes'
           ? 'o/a/r: toggle modes  Tab: navigate  Esc: cancel'
           : activeField === 'apiTest'
@@ -727,7 +578,7 @@ export function ProviderForm({
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Text bold>{provider ? 'Edit Provider' : 'Add Provider'}</Text>
+      <Text bold>{connectionOnly ? 'Advanced connection' : provider ? 'Edit Provider' : 'Add Provider'}</Text>
       {status && !fieldError && (
         <Text
           color={status.startsWith('Error') ? 'red' : status === 'Saving...' ? 'cyan' : 'yellow'}
@@ -735,7 +586,7 @@ export function ProviderForm({
           {status}
         </Text>
       )}
-      <Text dimColor>{hint}</Text>
+      <Text dimColor>{hint} · Type: Ctrl+P presets</Text>
       <Box flexDirection="column" marginTop={1}>
         {fields.map((field, i) => {
           const focused = i === activeFieldIndex;
@@ -747,13 +598,7 @@ export function ProviderForm({
                   {focused ? '▶ ' : '  '}
                   {labelFor(field)}{' '}
                 </Text>
-                {field === 'type' && (
-                  <Text>
-                    {focused ? '◀ ' : '  '}
-                    {form.type}
-                    {focused ? ' ▶' : ''}
-                  </Text>
-                )}
+                {field === 'type' && <ConnectionFieldValue field="type" type={form.type} focused={focused} saving={saving} showKey={showKey} />}
                 {field === 'save' && (
                   <Text color={focused ? 'green' : 'gray'} bold={focused}>
                     {focused ? '[ Save ]' : '  Save  '}
@@ -789,65 +634,15 @@ export function ProviderForm({
                     {focused ? '[ Choose loaded models ]' : '  Choose loaded models  '}
                   </Text>
                 )}
-                {field !== 'type' &&
-                  field !== 'models' &&
-                  field !== 'customApiModes' &&
-                  field !== 'save' &&
-                  field !== 'apiTest' &&
-                  field !== 'fetchModels' && (
-                    <TextInput
-                      mask={field === 'apiKey' && !showKey ? '*' : undefined}
-                      value={form[field as StringField]}
-                      onChange={(value) => updateTextField(field as StringField, value)}
-                      focus={focused && !saving}
-                      showCursor={focused && !saving}
-                      placeholder={
-                        field === 'baseUrl'
-                          ? form.type === 'custom-api'
-                            ? '(required, e.g. https://api.example.com/v1)'
-                            : form.type === 'responses-compatible'
-                              ? '(required)'
-                              : form.type === 'openai-compatible'
-                                ? '(optional, default: https://api.openai.com/v1)'
-                                : '(optional)'
-                          : ''
-                      }
-                    />
-                  )}
+                {(field === 'name' || field === 'apiKey' || field === 'baseUrl') &&
+                  <ConnectionFieldValue field={field} type={form.type} focused={focused} saving={saving}
+                    showKey={showKey} value={form[field]} onChange={value => updateTextField(field, value)} />}
               </Box>
-              {field === 'type' && focused && (
-                <Text dimColor>
-                  {form.type === 'openai-compatible'
-                    ? 'Chat Completions: messages in, generated text out.'
-                    : form.type === 'responses-compatible'
-                      ? 'Responses: OpenAI-style responses and tool calls.'
-                      : form.type === 'anthropic-compatible'
-                        ? 'Messages: Anthropic-compatible conversation API.'
-                        : form.type === 'custom-api'
-                          ? 'Choose the API formats supported by your endpoint below.'
-                          : 'Known service defaults; custom Base URL is optional.'}
-                </Text>
-              )}
+              {field === 'type' && focused && <ConnectionTypeHint type={form.type} />}
               {fieldError === field && <Text color="red">{status}</Text>}
-              {field === 'apiKey' && focused && (
-                <Text dimColor>Ctrl+R: {showKey ? 'hide' : 'reveal'} API key</Text>
-              )}
-              {field === 'customApiModes' && form.customApiModes && (
-                <Box flexDirection="column" paddingLeft={4}>
-                  <Text dimColor={!focused}>
-                    <Text color={focused ? 'cyan' : undefined}>{focused ? '▶ ' : '  '}</Text>[
-                    {form.customApiModes.openai ? 'x' : ' '}] openai
-                  </Text>
-                  <Text dimColor={!focused}>
-                    <Text color={focused ? 'cyan' : undefined}>{focused ? '▶ ' : '  '}</Text>[
-                    {form.customApiModes.anthropic ? 'x' : ' '}] anthropic
-                  </Text>
-                  <Text dimColor={!focused}>
-                    <Text color={focused ? 'cyan' : undefined}>{focused ? '▶ ' : '  '}</Text>[
-                    {form.customApiModes.responses ? 'x' : ' '}] responses
-                  </Text>
-                </Box>
-              )}
+              {field === 'apiKey' && focused && <Text dimColor>Ctrl+R: {showKey ? 'hide' : 'reveal'} API key</Text>}
+              {field === 'customApiModes' && form.customApiModes &&
+                <ConnectionModes modes={form.customApiModes} focused={focused} />}
               {field === 'models' && (
                 <Box flexDirection="column" paddingLeft={4}>
                   {form.models.length === 0 && <Text dimColor>(no models)</Text>}

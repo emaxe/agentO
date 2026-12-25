@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtempOutsideGit } from '../test-utils/git-fixtures.js';
 import { join } from 'node:path';
 import {
   addToGitExclude,
@@ -21,7 +21,7 @@ async function readExclude(root: string): Promise<string> {
 }
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'agento-git-exclude-'));
+  dir = await mkdtempOutsideGit('agento-git-exclude-');
 });
 
 afterEach(async () => {

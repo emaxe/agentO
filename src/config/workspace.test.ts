@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtempOutsideGit } from '../test-utils/git-fixtures.js';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalWorkspace } from './workspace.js';
@@ -7,7 +7,7 @@ import { canonicalWorkspace } from './workspace.js';
 let root = '';
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'agento-workspace-'));
+  root = await mkdtempOutsideGit('agento-workspace-');
 });
 
 afterEach(async () => {

@@ -17,6 +17,10 @@ import {
   getOutboundAgent,
   normalizeProxyUpstream,
   stopServer,
+  readRequestBody,
+  isJsonRequest,
+  readSseBlocks,
+  firstSseEvent,
 } from './proxy-utils.js';
 
 /** Options for starting the OpenAI-to-Anthropic proxy server. */
@@ -25,6 +29,8 @@ export interface OpenAIProxyOptions {
   port?: number;
   /** Milliseconds before destroying a stalled upstream request. Default: 120_000. */
   timeoutMs?: number;
+  /** Diagnostic requests must not retry or replay upstream. */
+  retry?: boolean;
 }
 
 /** Running proxy server handle. */
@@ -33,36 +39,8 @@ export interface ProxyServer {
   stop: () => Promise<void>;
 }
 
-/** Read the full body of an incoming message into a Buffer. */
-async function readBody(req: http.IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk);
-  }
-  return Buffer.concat(chunks);
-}
 
-/** Determine whether the incoming request has a JSON content type. */
-function isJsonRequest(req: http.IncomingMessage): boolean {
-  const ct = req.headers['content-type'] ?? '';
-  return typeof ct === 'string' && ct.includes('application/json');
-}
 
-/** Parse an SSE block (text between \n\n separators) into zero or more JSON events. */
-function sseLineToEvent(block: string): Array<Record<string, unknown>> {
-  for (const line of block.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('data: ')) continue;
-    const payload = trimmed.slice(6);
-    if (payload === '[DONE]') return [];
-    try {
-      return [JSON.parse(payload)];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
 
 /** Start an HTTP proxy that translates Anthropic requests to OpenAI upstream. */
 export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<ProxyServer> {
@@ -96,7 +74,7 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
       const shouldRewrite = req.method === 'POST' && isJsonRequest(req) && isMessagesEndpoint;
 
       if (shouldRewrite) {
-        const raw = await readBody(req);
+        const raw = await readRequestBody(req);
         if (raw.length > 0) {
           try {
             const parsed = JSON.parse(raw.toString('utf-8'));
@@ -115,6 +93,7 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
       let activeRequest: http.ClientRequest | undefined;
 
       const sendUpstream = (payload: Buffer | undefined): void => {
+        if (res.destroyed || res.writableEnded || res.headersSent) return;
         const proxyReq = upstreamModule.request(
           targetUrl,
           { method: req.method, headers, agent: getOutboundAgent(upstream) },
@@ -138,45 +117,19 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
                   'content-type': 'text/event-stream',
                 });
                 const state = createStreamState('msg-proxy-' + Date.now(), 'unknown');
-                let buffer = '';
-                proxyRes.on('data', (chunk) => {
-                  buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-                  const lines = buffer.split('\n\n');
-                  buffer = lines.pop() ?? '';
-                  for (const block of lines) {
-                    const parsedEvents = sseLineToEvent(block);
-                    for (const parsed of parsedEvents) {
-                      const events = convertStreamChunk(parsed, state);
-                      for (const ev of events) {
-                        res.write(
-                          `event: ${String(ev.type ?? 'unknown')}\ndata: ${JSON.stringify(ev)}\n\n`,
-                        );
-                      }
+                readSseBlocks(proxyRes, block => {
+                  if (res.destroyed || res.writableEnded) return;
+                  for (const event of firstSseEvent(block)) {
+                    for (const ev of convertStreamChunk(event, state)) {
+                      res.write(`event: ${String(ev.type ?? 'unknown')}\ndata: ${JSON.stringify(ev)}\n\n`);
                     }
                   }
-                });
-                proxyRes.on('end', () => {
-                  if (buffer.trim()) {
-                    const parsedEvents = sseLineToEvent(buffer);
-                    for (const parsed of parsedEvents) {
-                      const events = convertStreamChunk(parsed, state);
-                      for (const ev of events) {
-                        res.write(
-                          `event: ${String(ev.type ?? 'unknown')}\ndata: ${JSON.stringify(ev)}\n\n`,
-                        );
-                      }
-                    }
-                  }
-                  res.end();
-                });
+                }, () => { if (!res.destroyed) res.end(); });
                 proxyRes.on('error', () => {
                   if (!res.headersSent) {
                     res.writeHead(502);
                   }
                   res.end();
-                });
-                req.on('close', () => {
-                  if (!proxyRes.destroyed) proxyRes.destroy();
                 });
               } else if (isJson) {
                 const chunks: Buffer[] = [];
@@ -236,7 +189,8 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
                 // model family, so the upstream 400 is the source of truth: retry
                 // once with `max_completion_tokens`.
                 if (
-                  !retriedMaxTokens &&
+                  proxyRes.statusCode === 400 &&
+                  options.retry !== false && !retriedMaxTokens &&
                   parsed !== undefined &&
                   convertedRequest?.max_tokens !== undefined &&
                   isMaxTokensUnsupportedError(parsed)
@@ -250,7 +204,8 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
                 }
 
                 if (
-                  !retriedToolsReasoning &&
+                  proxyRes.statusCode === 400 &&
+                  options.retry !== false && !retriedToolsReasoning &&
                   parsed !== undefined &&
                   convertedRequest !== undefined &&
                   convertedRequest.reasoning_effort !== 'none' &&
@@ -327,6 +282,7 @@ export async function startOpenAIProxy(options: OpenAIProxyOptions): Promise<Pro
         }
       };
 
+      res.once('close', () => { if (!res.writableEnded) activeRequest?.destroy(); });
       req.on('error', () => {
         activeRequest?.destroy();
       });

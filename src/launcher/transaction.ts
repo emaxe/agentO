@@ -1,27 +1,31 @@
+import { historyModel } from '../config/session-history.js';
 import type { AgentAdapter, LaunchScope } from '../adapters/base.js';
 import { resolveBaseModel } from '../adapters/resolve-base-model.js';
-import { restoreBackupManifest } from '../config/backup-restore.js';
+import { restoreSelectedBackup } from '../config/backup-restore.js';
 import { addToGitExclude } from '../config/git-exclude.js';
 import { assertConfigFilesAvailable, withConfigOperation } from '../config/config-operation.js';
 import type { Profile, Provider } from '../config/schema.js';
 import {
   backupExists,
-  deleteBackup,
   inferBackupFileFormat,
-  readBackup,
+  readBackupEntry,
   readConfig,
   writeBackup,
 } from '../config/store.js';
+import { isProcessAlive } from '../platform/process-alive.js';
 import { getEnvCI, setEnvCI } from '../platform/env.js';
 import { startAnthropicScrubberProxy } from '../proxy/anthropic-scrubber.js';
 import { startOpenAIProxy } from '../proxy/openai-proxy.js';
 import {
-  collectProxyUpstreams,
   startOpenAIParamProxy,
-  type ProxyCandidate,
 } from '../proxy/openai-param-proxy.js';
 import { startResponsesProxy } from '../proxy/responses-proxy.js';
 import { shellPathResolver } from './shell-path-resolver.js';
+import { calculateLaunchMaterial, launchDigest, plannedPaths, qwenProxyUpstreams, claudeProxyKind, LaunchReviewChangedError, type QwenModelEntry, type LaunchConfirmation } from './launch-plan.js';
+import { applyLaunchModel } from '../config/profile-models.js';
+import { withConfigSnapshot } from '../config/store.js';
+import { ConfigConflictError } from '../config/errors.js';
+export { describeLaunchConnection } from './launch-plan.js';
 
 /**
  * Request object for executing an agent after config has been patched.
@@ -33,10 +37,15 @@ export interface ExecRequest {
   env: Record<string, string>;
   relaunch?: boolean;
   cleanup?: () => Promise<void>;
+  /** Independent: close transient resources after a successfully started agent exits. */
+  stopProxy?: () => Promise<void>;
+  /** Independent: undo preparation if the process could not start. */
+  rollback?: () => Promise<void>;
   agentId?: string;
   profileId?: string;
-  /** Native CLI session: AgentO does not manage config files or restore anything. */
-  native?: boolean;
+  history?: { cwd: string; model?: string; envOnly: boolean };
+  /** Optional cache update only after an actual process start. */
+  rememberLaunch?: () => Promise<void>;
   /** Non-fatal notices raised while preparing the launch, for the caller to print. */
   warnings?: string[];
 }
@@ -51,6 +60,7 @@ export interface LaunchTransactionOptions {
   cwd?: string;
   /** Owner recorded in the backup manifest. Defaults to `process.pid`; tests pass their own. */
   pid?: number;
+  confirmation?: LaunchConfirmation;
   /** Liveness probe for a recorded pid. Defaults to {@link isProcessAlive}. */
   isProcessAlive?: (pid: number) => boolean;
 }
@@ -58,6 +68,7 @@ export interface LaunchTransactionOptions {
 export interface LaunchTransactionResult {
   execReq: ExecRequest;
   cleanup: () => Promise<void>;
+  stopProxy?: () => Promise<void>;
   /** Non-fatal notices raised while preparing the launch, for the caller to print. */
   warnings: string[];
 }
@@ -125,12 +136,14 @@ export function buildLaunchEnv(
   return withNoProxyLoopback(env, platform);
 }
 
-async function buildExecRequest(
+function buildExecRequest(
   options: LaunchTransactionOptions & { args: string[] },
-): Promise<ExecRequest> {
-  const { adapter, profile, providers, command, args } = options;
-  const resolvedPath = await shellPathResolver.resolve();
-  const adapterEnv = adapter.buildEnv?.(profile, providers) ?? {};
+  resolvedPath: string,
+  adapterEnv: Record<string, string>,
+): ExecRequest {
+  const { adapter, profile, command, args } = options;
+  let model: string | undefined;
+  try { model = (adapter.resolveModel?.(profile, options.providers) ?? resolveBaseModel(profile, options.providers)).model.model; } catch { /* history is optional */ }
 
   return {
     command,
@@ -138,6 +151,8 @@ async function buildExecRequest(
     env: buildLaunchEnv(cleanProcessEnv(), resolvedPath, adapterEnv),
     agentId: adapter.id,
     profileId: profile.id,
+    history: { cwd: options.cwd ?? process.cwd(), envOnly: Boolean(adapter.envOnly),
+      model: historyModel(model, options.providers.map(provider => provider.apiKey)) },
   };
 }
 
@@ -148,15 +163,7 @@ async function buildExecRequest(
  * a definite `ESRCH` is treated as alive: the cost of a wrong "dead" is a restore
  * under a running agent, the cost of a wrong "alive" is one manual `agento restore`.
  */
-export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
+export { isProcessAlive } from '../platform/process-alive.js';
 /**
  * Restores an active backup left behind by an agento process that no longer exists
  * (hard-killed, power loss, window closed on Windows), so the next launch does not
@@ -175,16 +182,19 @@ async function recoverStaleBackup(
 ): Promise<string[]> {
   if (!backupExists(adapter.id, scope, cwd)) return [];
 
-  const manifest = await readBackup(adapter.id, scope, cwd);
-  const pid = manifest?.pid;
-  if (!manifest || pid === undefined || !Number.isInteger(pid) || pid <= 0 || probe(pid)) {
+  const selected = await readBackupEntry(adapter.id, scope, cwd);
+  const pid = selected?.manifest.pid;
+  if (!selected || pid === undefined || !Number.isInteger(pid) || pid <= 0 || probe(pid)) {
     return [];
   }
 
+  // A newer foreign reservation may have appeared after preview. Even stale
+  // recovery is a write: check both old restoration paths and new launch paths.
+  const paths = await plannedPaths(adapter, scope, cwd ?? process.cwd());
   try {
-    await restoreBackupManifest(adapter, manifest, scope, cwd);
-    await deleteBackup(adapter.id, scope, cwd);
+    await restoreSelectedBackup(adapter, selected, scope, cwd, paths);
   } catch (error) {
+    if (error instanceof ConfigConflictError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(
       `Could not recover config from a previous crashed session (${reason}). Run "agento restore -a ${adapter.id} -s ${scope}" manually.`,
@@ -269,13 +279,6 @@ async function snapshotPrimaryConfigFile(adapter: AgentAdapter, scope: LaunchSco
   ];
 }
 
-/** One `modelProviders` entry as written by the Qwen adapter. */
-interface QwenModelEntry {
-  id?: unknown;
-  baseUrl?: unknown;
-  [key: string]: unknown;
-}
-
 /**
  * Starts one parameter proxy per distinct Qwen upstream that needs it and
  * rewrites the qualifying entries' `baseUrl` to point at the local proxy.
@@ -292,42 +295,26 @@ async function startQwenParamProxies(
   scope: LaunchScope,
   cwd: string | undefined,
   writtenConfig: Record<string, unknown>,
-): Promise<(() => Promise<void>) | undefined> {
+  stops: Array<() => Promise<void>>,
+): Promise<void> {
   const modelProviders = writtenConfig.modelProviders;
   if (
     typeof modelProviders !== 'object' ||
     modelProviders === null ||
     Array.isArray(modelProviders)
   ) {
-    return undefined;
+    return;
   }
   const groups = modelProviders as Record<string, unknown>;
 
-  const candidates: ProxyCandidate[] = [];
-  for (const value of Object.values(groups)) {
-    if (!Array.isArray(value)) continue;
-    for (const rawEntry of value) {
-      if (typeof rawEntry !== 'object' || rawEntry === null) continue;
-      const entry = rawEntry as QwenModelEntry;
-      candidates.push({ model: String(entry.id ?? ''), baseUrl: String(entry.baseUrl ?? '') });
-    }
-  }
-
-  const upstreams = collectProxyUpstreams(candidates);
-  if (upstreams.length === 0) return undefined;
+  const upstreams = qwenProxyUpstreams(writtenConfig);
+  if (upstreams.length === 0) return;
 
   const proxyUrls = new Map<string, string>();
-  const stops: Array<() => Promise<void>> = [];
-  try {
-    for (const upstream of upstreams) {
-      const proxy = await startOpenAIParamProxy({ upstreamUrl: upstream });
-      stops.push(proxy.stop);
-      proxyUrls.set(upstream, proxy.url);
-    }
-  } catch (error) {
-    // Best effort: do not leak proxies that did start before the failure.
-    await Promise.allSettled(stops.map((stop) => stop()));
-    throw error;
+  for (const upstream of upstreams) {
+    const proxy = await startOpenAIParamProxy({ upstreamUrl: upstream });
+    stops.push(() => proxy.stop());
+    proxyUrls.set(upstream, proxy.url);
   }
 
   // Deep-copy only modelProviders (entries and their arrays); every other
@@ -353,10 +340,6 @@ async function startQwenParamProxies(
   }
 
   await adapter.writeConfig({ ...writtenConfig, modelProviders: patched }, scope, cwd, false);
-
-  return async () => {
-    await Promise.all(stops.map((stop) => stop()));
-  };
 }
 
 /**
@@ -372,9 +355,10 @@ async function maybeStartProxy(
   scope: LaunchScope,
   cwd: string | undefined,
   writtenConfig: Record<string, unknown>,
-): Promise<(() => Promise<void>) | undefined> {
+  stops: Array<() => Promise<void>>,
+): Promise<void> {
   if (adapter.id === 'qwen') {
-    return startQwenParamProxies(adapter, scope, cwd, writtenConfig);
+    return startQwenParamProxies(adapter, scope, cwd, writtenConfig, stops);
   }
   if (adapter.id !== 'claude-code') return;
 
@@ -389,45 +373,72 @@ async function maybeStartProxy(
   const upstream = env?.['ANTHROPIC_BASE_URL'];
   if (!upstream || typeof upstream !== 'string') return;
 
-  const needsResponsesProxy =
-    provider.type === 'responses-compatible' ||
-    (provider.type === 'custom-api' &&
-      !!provider.customApiModes?.responses &&
-      !provider.customApiModes?.anthropic &&
-      !provider.customApiModes?.openai);
-  const needsOpenAIProxy =
-    !needsResponsesProxy &&
-    (provider.type === 'openai-compatible' ||
-      (provider.type === 'custom-api' &&
-        !!provider.customApiModes?.openai &&
-        !provider.customApiModes?.anthropic));
-  const proxy = needsResponsesProxy
+  const kind = claudeProxyKind(provider, writtenConfig);
+  if (!kind) return;
+  const proxy = kind === 'responses'
     ? await startResponsesProxy({ upstreamUrl: upstream })
-    : needsOpenAIProxy
+    : kind === 'openai'
       ? await startOpenAIProxy({ upstreamUrl: upstream })
       : await startAnthropicScrubberProxy({ upstreamUrl: upstream });
 
+  stops.push(() => proxy.stop());
   const newConfig = { ...writtenConfig, env: { ...env, ANTHROPIC_BASE_URL: proxy.url } };
   await adapter.writeConfig(newConfig, scope, cwd, false);
-
-  return proxy.stop;
 }
 
-function createLaunchCleanup(
+/** Caller owns the config-operation lock. Never reenter it during rollback. */
+async function restoreOwnedBackup(
   adapter: AgentAdapter,
   scope: LaunchScope,
   sessionId: string,
   cwd?: string,
-): () => Promise<void> {
-  return async (): Promise<void> =>
-    withConfigOperation(async () => {
-      const backup = await readBackup(adapter.id, scope, cwd);
-      if (backup && sessionId && backup.sessionId !== sessionId) return;
-      if (backup !== null) {
-        await restoreBackupManifest(adapter, backup, scope, cwd);
-      }
-      await deleteBackup(adapter.id, scope, cwd);
-    });
+): Promise<void> {
+  const selected = await readBackupEntry(adapter.id, scope, cwd);
+  if (!selected || selected.manifest.sessionId !== sessionId) return;
+  await restoreSelectedBackup(adapter, selected, scope, cwd);
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function combineErrors(primary: unknown, others: unknown[], label: string): unknown {
+  return others.length
+    ? new AggregateError(
+        [primary, ...others],
+        label + ': ' + [primary, ...others].map(message).join('; '),
+      )
+    : primary;
+}
+
+function createProxyStop(stops: Array<() => Promise<void>>) {
+  let pending: Promise<void> | undefined;
+  return () =>
+    (pending ??= (async () => {
+      const results = await Promise.allSettled(stops.map((stop) => Promise.resolve().then(stop)));
+      const errors = results.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      );
+      if (errors.length) throw combineErrors(errors[0], errors.slice(1), 'Proxy stop failed');
+    })());
+}
+
+async function cleanupResources(
+  stop: () => Promise<void>,
+  restore: () => Promise<void>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  try {
+    await stop();
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await restore();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length) throw combineErrors(errors[0], errors.slice(1), 'Cleanup failed');
 }
 
 /**
@@ -443,11 +454,6 @@ function createLaunchCleanup(
 export async function prepareLaunchTransaction(
   options: LaunchTransactionOptions,
 ): Promise<LaunchTransactionResult> {
-  if (options.adapter.nativeOnly) {
-    throw new Error(
-      `${options.adapter.displayName} uses native authentication and cannot run through profile launch transactions.`,
-    );
-  }
   if (options.adapter.envOnly) return prepareLaunchTransactionUnlocked(options);
   return withConfigOperation(() => prepareLaunchTransactionUnlocked(options));
 }
@@ -455,47 +461,75 @@ export async function prepareLaunchTransaction(
 async function prepareLaunchTransactionUnlocked(
   options: LaunchTransactionOptions,
 ): Promise<LaunchTransactionResult> {
-  const { adapter, profile, providers, scope, cwd } = options;
-  const args = [...(options.args ?? []), ...(adapter.buildArgs?.(profile) ?? [])];
-
-  // env-only agents are configured exclusively through the child environment:
-  // there is no config file to back up, patch, restore or git-exclude. Writing a
-  // phantom backup for them used to let stale-backup recovery delete a file the
-  // user created at the agent's conventional config path.
-  if (adapter.envOnly) {
-    const execReq = await buildExecRequest({ ...options, args });
-    return { execReq, cleanup: async () => {}, warnings: [] };
-  }
-
-  const recovered = await recoverStaleBackup(
-    adapter,
-    scope,
-    cwd,
-    options.isProcessAlive ?? isProcessAlive,
-  );
-  const { paths: configPaths, sessionId } = await backupCurrentConfig(
-    adapter,
-    scope,
-    cwd,
-    options.pid ?? process.pid,
-  );
-
-  const newConfig = adapter.buildConfig(profile, providers);
-  const agentoConfig = await readConfig();
-  await adapter.writeConfig(newConfig, scope, cwd, agentoConfig.settings.mergeAgentConfigs);
-
-  const warnings = [...recovered, ...(await excludeProjectConfigsFromGit(configPaths, scope, cwd))];
-
-  const execReq = await buildExecRequest({ ...options, args });
-  const stopProxy = await maybeStartProxy(adapter, profile, providers, scope, cwd, newConfig);
-  const baseCleanup = createLaunchCleanup(adapter, scope, sessionId, cwd);
-
-  const cleanup = async (): Promise<void> => {
-    if (stopProxy) {
-      await stopProxy();
+  const { adapter, scope, cwd } = options;
+  // Resolve shell PATH before document lock. The lock order is operation → config;
+  // config mutation never acquires the operation lock.
+  const resolvedPath = await shellPathResolver.resolve();
+  let reservation: { sessionId: string; paths: string[] } | undefined;
+  const stops: Array<() => Promise<void>> = [];
+  const stopProxy = createProxyStop(stops);
+  try {
+    const prepare = async (agentoConfig: Awaited<ReturnType<typeof readConfig>>) => {
+      let { profile, providers } = options;
+      if (options.confirmation) {
+        const current = agentoConfig.profiles.find(item => item.id === profile.id);
+        if (!current) throw new LaunchReviewChangedError();
+        try {
+          profile = applyLaunchModel(current, options.confirmation.modelOverride);
+          providers = agentoConfig.providers;
+        } catch {
+          throw new LaunchReviewChangedError();
+        }
+      }
+      let material;
+      try {
+        material = calculateLaunchMaterial({ adapter, profile, providers });
+      } catch (error) {
+        if (options.confirmation) throw new LaunchReviewChangedError();
+        throw error;
+      }
+      if (options.confirmation) {
+        const paths = await plannedPaths(adapter, scope, cwd ?? process.cwd());
+        if (launchDigest({ adapter, profile, providers, scope, cwd, mode: options.confirmation.mode },
+          paths, agentoConfig.settings.mergeAgentConfigs, material) !== options.confirmation.fingerprint)
+          throw new LaunchReviewChangedError();
+      }
+      const execReq = buildExecRequest(
+        { ...options, profile, providers, args: [...(options.args ?? []), ...(material.args ?? [])] },
+        resolvedPath, material.env ?? {},
+      );
+      if (adapter.envOnly) return { profile, providers, material, execReq, recovered: [] as string[] };
+      const recovered = await recoverStaleBackup(adapter, scope, cwd, options.isProcessAlive ?? isProcessAlive);
+      reservation = await backupCurrentConfig(adapter, scope, cwd, options.pid ?? process.pid);
+      await adapter.writeConfig(material.config, scope, cwd, agentoConfig.settings.mergeAgentConfigs);
+      return { profile, providers, material, execReq, recovered };
+    };
+    // Hold the config document lock only through validation + backup + write.
+    // No waiting for user input, proxy start, or agent lifetime under this lock.
+    const prepared = options.confirmation
+      ? await withConfigSnapshot(prepare)
+      : await prepare(await readConfig());
+    if (!reservation) return { execReq: prepared.execReq, cleanup: async () => {}, warnings: [] };
+    const { sessionId, paths } = reservation;
+    const warnings = [
+      ...prepared.recovered,
+      ...(await excludeProjectConfigsFromGit(paths, scope, cwd)),
+    ];
+    await maybeStartProxy(adapter, prepared.profile, prepared.providers, scope, cwd, prepared.material.config, stops);
+    let cleanupPromise: Promise<void> | undefined;
+    const cleanup = () => (cleanupPromise ??= cleanupResources(stopProxy, () =>
+      withConfigOperation(() => restoreOwnedBackup(adapter, scope, sessionId, cwd)),
+    ));
+    return { execReq: { ...prepared.execReq, warnings }, cleanup, warnings, ...(stops.length ? { stopProxy } : {}) };
+  } catch (primary) {
+    if (reservation) {
+      const { sessionId } = reservation;
+      try {
+        await cleanupResources(stopProxy, () => restoreOwnedBackup(adapter, scope, sessionId, cwd));
+      } catch (rollback) {
+        throw combineErrors(primary, [rollback], 'Launch preparation and rollback failed');
+      }
     }
-    await baseCleanup();
-  };
-
-  return { execReq: { ...execReq, warnings }, cleanup, warnings };
+    throw primary;
+  }
 }

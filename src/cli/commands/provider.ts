@@ -3,6 +3,7 @@
  *
  * Subcommands: list, add, edit, test, remove.
  */
+import { providerConnectionChanged } from '../../config/defaults.js';
 import { Command } from 'commander';
 import {
   listProviders,
@@ -10,7 +11,8 @@ import {
   updateProvider,
   removeProvider,
 } from '../../providers/provider-manager.js';
-import { maskSecret } from '../../config/mask.js';
+import { maskSecret, redactSecretText } from '../../config/mask.js';
+import { KeyInputCancelled, resolveProviderKey, type KeyOptions } from '../provider-key.js';
 import {
   capabilityMarker,
   PROVIDER_TYPES,
@@ -137,7 +139,9 @@ export function createProviderCommand(): Command {
     .description('Add a new provider')
     .requiredOption('-n, --name <name>', 'Provider name')
     .requiredOption('-t, --type <type>', `Provider type (${PROVIDER_TYPES.join(', ')})`)
-    .requiredOption('-k, --api-key <key>', 'API key')
+    .option('-k, --api-key <key>', 'API key (legacy; visible in command arguments)')
+    .option('--api-key-stdin', 'Read API key from standard input')
+    .option('--api-key-env <name>', 'Read API key from a named environment variable')
     .option(
       '-u, --base-url <url>',
       'Base URL (for openai-compatible, responses-compatible, custom-api). For custom-api it is stored as-is; /v1 is applied per API mode',
@@ -152,19 +156,23 @@ export function createProviderCommand(): Command {
       'Fetch the model list from the provider /models endpoint (instead of -M)',
     )
     .action(
-      async (opts: {
-        name: string;
-        type: string;
-        apiKey: string;
-        baseUrl?: string;
-        customApiModes?: string;
-        models?: string;
-        fetchModels?: boolean;
-      }) => {
+      async (
+        opts: KeyOptions & {
+          name: string;
+          type: string;
+          baseUrl?: string;
+          customApiModes?: string;
+          models?: string;
+          fetchModels?: boolean;
+        },
+      ) => {
+        let secret = opts.apiKey;
         try {
+          secret = await resolveProviderKey(opts, true);
+          if (secret === undefined) throw new Error('Provider API key is required.');
           const type = parseProviderType(opts.type);
           const models = opts.fetchModels
-            ? await modelsFromApi(type, opts.baseUrl, opts.apiKey)
+            ? await modelsFromApi(type, opts.baseUrl, secret)
             : opts.models
               ? parseModels(opts.models)
               : [];
@@ -177,7 +185,7 @@ export function createProviderCommand(): Command {
           const provider = await addProvider({
             name: opts.name,
             type,
-            apiKey: opts.apiKey,
+            apiKey: secret,
             baseUrl: opts.baseUrl,
             customApiModes,
             models,
@@ -186,8 +194,11 @@ export function createProviderCommand(): Command {
           process.exitCode = 0;
           return;
         } catch (err) {
-          console.error('Error:', err instanceof Error ? err.message : String(err));
-          process.exit(1);
+          console.error(
+            'Error:',
+            redactSecretText(err instanceof Error ? err.message : String(err), secret),
+          );
+          process.exit(err instanceof KeyInputCancelled ? 130 : 1);
         }
       },
     );
@@ -197,7 +208,9 @@ export function createProviderCommand(): Command {
     .description('Edit an existing provider by name or id')
     .option('-n, --name <name>', 'New provider name')
     .option('-t, --type <type>', `New provider type (${PROVIDER_TYPES.join(', ')})`)
-    .option('-k, --api-key <key>', 'New API key')
+    .option('-k, --api-key <key>', 'New API key (legacy; visible in command arguments)')
+    .option('--api-key-stdin', 'Read new API key from standard input')
+    .option('--api-key-env <name>', 'Read new API key from a named environment variable')
     .option('-u, --base-url <url>', 'New base URL')
     .option('-c, --custom-api-modes <json>', 'New custom-api modes')
     .option('-M, --models <models>', 'Replace the model list (comma-separated)')
@@ -205,22 +218,27 @@ export function createProviderCommand(): Command {
     .action(
       async (
         name: string,
-        opts: {
+        opts: KeyOptions & {
           name?: string;
           type?: string;
-          apiKey?: string;
           baseUrl?: string;
           customApiModes?: string;
           models?: string;
           fetchModels?: boolean;
         },
       ) => {
+        let secret = opts.apiKey;
         try {
+          const newKey = await resolveProviderKey(opts, false);
+          secret = newKey;
           const providers = await listProviders();
           const provider = resolveProvider(providers, name);
           const type = opts.type ? parseProviderType(opts.type) : provider.type;
           const baseUrl = opts.baseUrl ?? provider.baseUrl;
-          const apiKey = opts.apiKey ?? provider.apiKey;
+          const customApiModes=opts.customApiModes!==undefined?parseCustomApiModes(opts.customApiModes):provider.customApiModes;
+          if (newKey===undefined && providerConnectionChanged(provider,{type,baseUrl,customApiModes})) throw new Error('Connection changed. Provide an API key explicitly for the new endpoint.');
+          const apiKey = newKey ?? provider.apiKey;
+          secret = apiKey;
 
           let models: ModelConfig[] | undefined;
           if (opts.fetchModels) {
@@ -232,7 +250,7 @@ export function createProviderCommand(): Command {
           const updates = {
             ...(opts.name !== undefined ? { name: opts.name } : {}),
             ...(opts.type !== undefined ? { type } : {}),
-            ...(opts.apiKey !== undefined ? { apiKey } : {}),
+            ...(newKey !== undefined ? { apiKey } : {}),
             ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
             ...(opts.customApiModes !== undefined
               ? { customApiModes: parseCustomApiModes(opts.customApiModes) }
@@ -243,13 +261,16 @@ export function createProviderCommand(): Command {
             throw new Error('Nothing to update. Pass at least one option.');
           }
 
-          const updated = await updateProvider(provider.id, updates);
+          const updated = await updateProvider(provider.id, updates, provider);
           console.log(`Provider "${updated.name}" updated (id: ${updated.id})`);
           process.exitCode = 0;
           return;
         } catch (err) {
-          console.error('Error:', err instanceof Error ? err.message : String(err));
-          process.exit(1);
+          console.error(
+            'Error:',
+            redactSecretText(err instanceof Error ? err.message : String(err), secret),
+          );
+          process.exit(err instanceof KeyInputCancelled ? 130 : 1);
         }
       },
     );

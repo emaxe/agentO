@@ -3,6 +3,8 @@ import { Box, Text } from 'ink';
 import { useKeyInput } from '../use-key-input.js';
 import { useHelp } from '../use-help.js';
 import { HelpOverlay } from '../components/HelpOverlay.js';
+import { describeLaunchConnection } from '../../launcher/transaction.js';
+import { resolveBaseModel } from '../../adapters/resolve-base-model.js';
 import { useLaunchWizard } from '../hooks/useLaunchWizard.js';
 import { RecoveryDetails } from '../components/RecoveryDetails.js';
 import { ProfileEdit } from './ProfileEdit.js';
@@ -25,6 +27,8 @@ function LaunchFooter({
   codexModel,
   codexDefaultModel,
   codexOneOff,
+  effectiveModel,
+  connection,
 }: {
   mode: string;
   scope: string;
@@ -32,12 +36,15 @@ function LaunchFooter({
   codexModel?: string;
   codexDefaultModel?: string;
   codexOneOff?: boolean;
+  effectiveModel?: string;
+  connection?: string;
 }): React.JSX.Element {
   return (
     <Box flexDirection="column" paddingX={1}>
       {profile && (
         <Text dimColor>{`Profile: ${profile.name} (${profile.models.length} models)`}</Text>
       )}
+      {effectiveModel && !codexModel && <Text dimColor wrap="truncate-end">Start model: {effectiveModel}</Text>}
       {codexModel && (
         <Text dimColor>
           {`Codex start model: ${codexModel}${
@@ -47,7 +54,8 @@ function LaunchFooter({
           }`}
         </Text>
       )}
-      <Text dimColor>{`mode: ${mode} (m)  |  scope: ${scope} (s)`}</Text>
+      <Text dimColor wrap="truncate-end">{`mode: ${mode} (m) · ${mode === 'child' ? 'temporary, auto restore' : 'manual restore'} | scope: ${scope} (s)`}</Text>
+      {connection && <Text dimColor wrap="truncate-end">Connection: {connection}{connection === 'Via proxy' ? ' · local proxy stops on exit' : ''}</Text>}
     </Box>
   );
 }
@@ -102,12 +110,13 @@ export function LaunchAgent({
         if (key.escape) setErrorDetails(false);
         return;
       }
+      if (help.open && help.handleKey(input, key)) return;
+      if (!state.searchOpen && !state.error && ['profile', 'agent', 'preview'].includes(state.step) && help.handleKey(input, key)) return;
       if (state.error || state.step === 'preview') {
         actions.handleKey(input, key);
         return;
       }
       if (state.step !== 'profile' && state.step !== 'agent') return;
-      if (help.handleKey(input, key)) return;
       actions.handleKey(input, key);
     },
     { textInput: state.searchOpen },
@@ -292,6 +301,14 @@ export function LaunchAgent({
         </Box>
       );
     }
+    let effectiveModel: string | undefined;
+    let connection: string | undefined;
+    if (selectedAgent && computed.currentProfile) {
+      const resolved = selectedAgent.adapter.resolveModel?.(computed.currentProfile, state.providers) ??
+        resolveBaseModel(computed.currentProfile, state.providers);
+      effectiveModel = `${resolved.model.model} (${resolved.provider.name})`;
+      connection = describeLaunchConnection(selectedAgent.adapter, computed.currentProfile, state.providers);
+    }
     const codexModel = selectedIsCodex
       ? (state.selectedCodexModel ?? state.codexDefaultModel)
       : undefined;
@@ -318,6 +335,8 @@ export function LaunchAgent({
           codexModel={codexModel}
           codexDefaultModel={state.codexDefaultModel}
           codexOneOff={Boolean(state.selectedCodexModel)}
+          effectiveModel={effectiveModel}
+          connection={connection}
         />
       </Box>
     );

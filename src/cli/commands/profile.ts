@@ -3,6 +3,7 @@
  *
  * Subcommands: list, add, remove.
  */
+import { modelCatalogWarnings } from '../../config/model-catalog.js';
 import { Command } from 'commander';
 import { listProfiles, addProfile, removeProfile } from '../../profiles/profile-manager.js';
 import { listProviders } from '../../providers/provider-manager.js';
@@ -240,6 +241,7 @@ export function createProfileCommand(): Command {
         }
 
         const profile = await addProfile(input);
+        for (const warning of modelCatalogWarnings(profile.models, providers)) console.warn(`Warning: ${warning}`);
         console.log(`Profile "${profile.name}" added (id: ${profile.id})`);
         process.exitCode = 0;
         return;
